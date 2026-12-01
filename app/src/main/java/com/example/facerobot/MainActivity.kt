@@ -327,6 +327,17 @@ class MainActivity : ComponentActivity() {
 
     // ---------- GEMINI (utak ni Rustech) ----------
     private val geminiBrain by lazy { GeminiBrain(httpClient) }
+    private val robotMemory by lazy { RobotMemory(prefs) }
+    private val settingsKit by lazy { SettingsKit(this) }
+    private var geminiSearchEnabled: Boolean
+        get() = prefs.getBoolean("gemini_search", true)
+        set(value) { prefs.edit().putBoolean("gemini_search", value).apply() }
+    private var geminiMoodEyes: Boolean
+        get() = prefs.getBoolean("gemini_mood_eyes", true)
+        set(value) { prefs.edit().putBoolean("gemini_mood_eyes", value).apply() }
+    private var geminiMemoryEnabled: Boolean
+        get() = prefs.getBoolean("gemini_memory", true)
+        set(value) { prefs.edit().putBoolean("gemini_memory", value).apply() }
     private var geminiEnabled: Boolean
         get() = prefs.getBoolean("gemini_enabled", true)
         set(value) { prefs.edit().putBoolean("gemini_enabled", value).apply() }
@@ -731,8 +742,37 @@ class MainActivity : ComponentActivity() {
         recentObservations.lastOrNull()?.let { last ->
             if (now - lastObserveCallTime < 180_000L) parts += "kusa kang nagkomento kanina sa nakikita mo: \"$last\""
         }
-        return GeminiBrain.Situation(currentRecognizedName, commandStore.all(), parts.joinToString("; "))
+        val memory = if (geminiMemoryEnabled) robotMemory.factsFor(currentRecognizedName) else emptyList()
+        val people = try { faceStore.allNames() } catch (_: Throwable) { emptyList() }
+        return GeminiBrain.Situation(
+            recognizedName = currentRecognizedName,
+            customCommands = commandStore.all(),
+            extra = parts.joinToString("; "),
+            knownPeople = people,
+            memory = memory,
+            deviceInfo = buildDeviceInfo(),
+            allowSearch = geminiSearchEnabled
+        )
     }
+
+    /** Baterya ng phone (katawan ni Rustech) - para masagot niya kung tinanong at mapansin kapag mahina na. */
+    private fun buildDeviceInfo(): String {
+        return try {
+            val bm = getSystemService(BATTERY_SERVICE) as? android.os.BatteryManager ?: return ""
+            val pct = bm.getIntProperty(android.os.BatteryManager.BATTERY_PROPERTY_CAPACITY)
+            if (pct !in 1..100) "" else "baterya mo ay $pct%" + (if (bm.isCharging) ", naka-charge" else "")
+        } catch (_: Throwable) {
+            ""
+        }
+    }
+
+    /** Ilapat ang expression ng mata na pinili ni Gemini habang sinasabi ang sagot. */
+    private fun applyGeminiMood(reply: GeminiBrain.Reply, text: String) {
+        if (!geminiMoodEyes || reply.mood.isBlank() || reply.mood == "NORMAL") return
+        val mood = RoboEyesView.Mood.fromKey(reply.mood) ?: return
+        roboEyesView.flashMood(mood, (2200L + text.length * 55L).coerceAtMost(8000L))
+    }
+
 
     private val faceDetectorOptions = FaceDetectorOptions.Builder()
         .setPerformanceMode(FaceDetectorOptions.PERFORMANCE_MODE_FAST)
@@ -2011,6 +2051,7 @@ class MainActivity : ComponentActivity() {
         animViews.add(displayCard)
 
         // ---------- Settings cards (grid, 3 columns) ----------
+        var cardTint = 0x2200E5C7
         fun makeCard(icon: String, title: String, subtitle: String, enabled: Boolean = true, onClick: () -> Unit): View {
             val card = LinearLayout(ctx).apply {
                 orientation = LinearLayout.HORIZONTAL
@@ -2025,7 +2066,7 @@ class MainActivity : ComponentActivity() {
                 gravity = Gravity.CENTER
                 background = GradientDrawable().apply {
                     shape = GradientDrawable.OVAL
-                    setColor(0x2200E5C7)
+                    setColor(cardTint)
                 }
             }
             card.addView(iconView, LinearLayout.LayoutParams(dpPx(42), dpPx(42)))
@@ -2051,55 +2092,124 @@ class MainActivity : ComponentActivity() {
             return card
         }
 
-        val cards = listOf(
-            makeCard("🗣️", tr("Boses"), tr("Lokal na TTS")) { showLocalVoiceDialog() },
-            makeCard("📶", tr("IP ng Robot"), esp32BaseUrl.removePrefix("http://")) { showIpSettingDialog() },
-            makeCard("⏰", tr("Alarm"), tr("Set ng alarm sa robot")) { showAlarmDialog() },
-            makeCard(
-                "✨", tr("Mag-enroll ng mukha"),
-                if (canEnroll) tr("Bagong mukha") else tr("Kailangan ng mukha"),
-                enabled = canEnroll
-            ) { showEnrollDialog() },
-            makeCard("🎙️", tr("Mga Greeting"), tr("I-edit ang bati")) { showGreetingTracksDialog() },
-            makeCard("📏", "Distance", tr("Layo ng tao")) { showDistanceSettingsDialog() },
-            makeCard("🎤", "Mic Sensitivity", "${(micConfidenceThreshold * 100).toInt()}%") { showMicSensitivityDialog() },
-            makeCard("👁️", tr("Kusang Paningin"), if (observeEnabled) tr("Naka-on") else tr("Naka-off")) { showObserveDialog() },
-            makeCard("🎙️", "Voice Engine", if (cloudModeOn) "Whisper (cloud)" else if (micEngineAndroid) "Android (Google)" else "Vosk (offline)") { showMicEngineDialog() },
-            makeCard("🎚️", tr("Boses ng Robot"), tr("Pitch at bilis")) { showRobotVoiceDialog() },
-            makeCard("🎮", tr("Laro (Hand Game)"), tr("Best: {0}", gameBestScore.toString())) { showGameDialog() },
-            makeCard("♟️", "Chess", tr("Level {0}", chessCoach.level.toString())) { showChessDialog() },
-            makeCard("😴", tr("Sleep Mode"), if (sleepIdleMinutes > 0) tr("Auto: {0} min", sleepIdleMinutes.toString()) else tr("Mano-mano")) { showSleepDialog() },
-            makeCard("🕳️", tr("Pit Sensor"), if (pitEnabled) tr("Naka-on") else tr("Naka-off")) { showPitDialog() },
-            makeCard("⏱", tr("DFPlayer Haba"), tr("Hintay ng bati")) { showDfDurationDialog() },
-            makeCard("🗣️", tr("Bigkas ng Pangalan"), tr("Ayusin ang bigkas")) { showPronunciationDialog() },
-            makeCard("🔔", "Wake Word", if (wakeEnabled) "\"Rustech\"" else tr("Naka-off")) { showWakeWordDialog() },
-            makeCard("🔄", tr("Ikot (Voice)"), if (voiceInvertTurn) tr("Baligtad") else tr("Normal")) { showVoiceTurnDialog() },
-            makeCard("💬", tr("Mga Utos"), "Voice commands") { showManageCommandsDialog() },
-            makeCard("🏠", "Smart Home", "RM mini 3 + Lasco") { smartHomeUi.show() },
-            makeCard("📦", "Export / Import", tr("Settings backup")) { settingsBackupUi.show() },
-            makeCard("🧭", "Camera Nav", "Obstacle avoidance") { showNavSettingsDialog() },
-            makeCard("🗒️", "Voice Log", tr("Kasaysayan")) { showVoiceLogDialog() }
-        )
+        // ---------- Mga grupo ng settings (may header at sariling kulay bawat grupo) ----------
+        val kit = settingsKit
+        val speedName = listOf(tr("Mabilis"), tr("Balanced"), tr("Matiyaga"))[listenSpeed.coerceIn(0, 2)]
+        val engineSub = if (cloudModeOn) "Whisper (cloud)"
+            else if (micEngineAndroid) "Android • $speedName"
+            else "Vosk (offline)"
 
         val grid = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL }
-        cards.chunked(3).forEachIndexed { rowIndex, rowCards ->
-            val row = LinearLayout(ctx).apply { orientation = LinearLayout.HORIZONTAL }
-            rowCards.forEachIndexed { i, c ->
-                row.addView(
-                    c,
-                    LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
-                        .apply { if (i > 0) leftMargin = dpPx(10) }
-                )
-                animViews.add(c)
-            }
+
+        fun addGroup(icon: String, title: String, tint: Int, build: () -> List<View>) {
+            cardTint = tint   // ginagamit ng makeCard() para sa kulay ng icon
+            val items = build()
+            val header = kit.groupHeader(icon, title)
             grid.addView(
-                row,
+                header,
                 LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.MATCH_PARENT,
                     LinearLayout.LayoutParams.WRAP_CONTENT
-                ).apply { if (rowIndex > 0) topMargin = dpPx(10) }
+                ).apply {
+                    topMargin = dpPx(if (grid.childCount == 0) 0 else 18)
+                    bottomMargin = dpPx(8)
+                }
+            )
+            animViews.add(header)
+            items.chunked(3).forEachIndexed { rowIndex, rowCards ->
+                val row = LinearLayout(ctx).apply { orientation = LinearLayout.HORIZONTAL }
+                rowCards.forEachIndexed { i, c ->
+                    row.addView(
+                        c,
+                        LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+                            .apply { if (i > 0) leftMargin = dpPx(10) }
+                    )
+                    animViews.add(c)
+                }
+                grid.addView(
+                    row,
+                    LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.MATCH_PARENT,
+                        LinearLayout.LayoutParams.WRAP_CONTENT
+                    ).apply { if (rowIndex > 0) topMargin = dpPx(10) }
+                )
+            }
+        }
+
+        addGroup("🧠", tr("UTAK AT BOSES"), 0x33B388FF) {
+            listOf(
+                makeCard("🗣️", tr("Boses"), tr("Lokal na TTS")) { showLocalVoiceDialog() },
+                makeCard("🎚️", tr("Boses ng Robot"), tr("Pitch at bilis")) { showRobotVoiceDialog() },
+                makeCard("🗣️", tr("Bigkas ng Pangalan"), tr("Ayusin ang bigkas")) { showPronunciationDialog() },
+                makeCard("💬", tr("Mga Utos"), "Voice commands") { showManageCommandsDialog() },
+                makeCard("🎙️", tr("Mga Greeting"), tr("I-edit ang bati")) { showGreetingTracksDialog() },
+                makeCard("👁️", tr("Kusang Paningin"), if (observeEnabled) tr("Naka-on") else tr("Naka-off")) { showObserveDialog() }
             )
         }
+        addGroup("🎤", tr("PAKIKINIG"), 0x3300E5C7) {
+            listOf(
+                makeCard("🎙️", "Voice Engine", engineSub) { showMicEngineDialog() },
+                makeCard("🎤", "Mic Sensitivity", "${(micConfidenceThreshold * 100).toInt()}%") { showMicSensitivityDialog() },
+                makeCard("🔔", "Wake Word", if (wakeEnabled) "\"Rustech\"" else tr("Naka-off")) { showWakeWordDialog() },
+                makeCard("🔄", tr("Ikot (Voice)"), if (voiceInvertTurn) tr("Baligtad") else tr("Normal")) { showVoiceTurnDialog() }
+            )
+        }
+        addGroup("🤖", tr("ROBOT"), 0x33FFB84D) {
+            listOf(
+                makeCard("📶", tr("IP ng Robot"), esp32BaseUrl.removePrefix("http://")) { showIpSettingDialog() },
+                makeCard("📏", "Distance", tr("Layo ng tao")) { showDistanceSettingsDialog() },
+                makeCard("🧭", "Camera Nav", "Obstacle avoidance") { showNavSettingsDialog() },
+                makeCard("🕳️", tr("Pit Sensor"), if (pitEnabled) tr("Naka-on") else tr("Naka-off")) { showPitDialog() },
+                makeCard("😴", tr("Sleep Mode"), if (sleepIdleMinutes > 0) tr("Auto: {0} min", sleepIdleMinutes.toString()) else tr("Mano-mano")) { showSleepDialog() },
+                makeCard("⏱", tr("DFPlayer Haba"), tr("Hintay ng bati")) { showDfDurationDialog() },
+                makeCard("⏰", tr("Alarm"), tr("Set ng alarm sa robot")) { showAlarmDialog() },
+                makeCard(
+                    "✨", tr("Mag-enroll ng mukha"),
+                    if (canEnroll) tr("Bagong mukha") else tr("Kailangan ng mukha"),
+                    enabled = canEnroll
+                ) { showEnrollDialog() }
+            )
+        }
+        addGroup("🎮", tr("LARO AT BAHAY"), 0x33FF7BAC) {
+            listOf(
+                makeCard("🎮", tr("Laro (Hand Game)"), tr("Best: {0}", gameBestScore.toString())) { showGameDialog() },
+                makeCard("♟️", "Chess", tr("Level {0}", chessCoach.level.toString())) { showChessDialog() },
+                makeCard("🏠", "Smart Home", "RM mini 3 + Lasco") { smartHomeUi.show() }
+            )
+        }
+        addGroup("⚙️", tr("SISTEMA"), 0x337C9CFF) {
+            listOf(
+                makeCard("📦", "Export / Import", tr("Settings backup")) { settingsBackupUi.show() },
+                makeCard("🗒️", "Voice Log", tr("Kasaysayan")) { showVoiceLogDialog() }
+            )
+        }
+
+        // Status strip: mabilis na tingin sa kalagayan ng robot
+        val geminiLive = geminiEnabled && geminiApiKey.isNotBlank()
+        val statusRow = LinearLayout(ctx).apply { orientation = LinearLayout.HORIZONTAL }
+        listOf(
+            kit.chip(
+                if (geminiLive) "🧠 Gemini ON • ${geminiUsedToday()}/$geminiDailyLimit" else "🧠 Gemini OFF",
+                geminiLive
+            ),
+            kit.chip("🎙️ $engineSub", true),
+            kit.chip(if (wakeEnabled) "🔔 Wake ON" else "🔕 Wake OFF", wakeEnabled),
+            kit.chip(if (robotSleeping) "😴 Tulog" else "☀️ Gising", !robotSleeping)
+        ).forEachIndexed { i, chip ->
+            statusRow.addView(
+                chip,
+                LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply { if (i > 0) leftMargin = dpPx(6) }
+            )
+        }
+        val statusScroll = android.widget.HorizontalScrollView(ctx).apply {
+            isHorizontalScrollBarEnabled = false
+            overScrollMode = View.OVER_SCROLL_NEVER
+            addView(statusRow)
+        }
+        animViews.add(statusScroll)
 
         // ---------- Buuin ang panel ----------
         val content = LinearLayout(ctx).apply {
@@ -2109,7 +2219,9 @@ class MainActivity : ComponentActivity() {
         content.addView(header)
         content.addView(gap(14))
         content.addView(topRow)
-        content.addView(gap(12))
+        content.addView(gap(10))
+        content.addView(statusScroll)
+        content.addView(gap(16))
         content.addView(grid)
 
         val scroll = ScrollView(ctx).apply {
@@ -3416,8 +3528,9 @@ class MainActivity : ComponentActivity() {
             putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 3)
             putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)   // para mabilis mahuli ang "hinto"
             putExtra(RecognizerIntent.EXTRA_CALLING_PACKAGE, packageName)
-            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 800L)
-            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 600L)
+            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, listenCompleteSilenceMs())
+            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, listenPossiblySilenceMs())
+            if (preferOfflineAsr) putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, true)
             // Android 13+: bigyan ng "hint" ang recognizer - ang wake word at ang mga trigger ng Mga Utos mo.
             // Mas madalas na tama ang "Rustech" at ang mga custom na utos kahit malayo/mahina ang boses.
             if (Build.VERSION.SDK_INT >= 33) {
@@ -3440,6 +3553,7 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun stopAndroidListening() {
+        cancelEndpoint()
         androidMicHandler.removeCallbacks(androidRestartRunnable)
         androidListening = false
         try { androidRecognizer?.cancel() } catch (_: Throwable) {}
@@ -3454,6 +3568,7 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun destroyAndroidRecognizer() {
+        cancelEndpoint()
         val r = androidRecognizer
         androidRecognizer = null
         androidListening = false
@@ -3490,6 +3605,22 @@ class MainActivity : ComponentActivity() {
     private var fastPartialCmd: Boolean
         get() = prefs.getBoolean("fast_partial_cmd", true)
         set(value) { prefs.edit().putBoolean("fast_partial_cmd", value).apply() }
+
+    // ---- Bilis ng pakikinig (Android recognizer): 0 = Mabilis, 1 = Balanced, 2 = Matiyaga ----
+    private var listenSpeed: Int
+        get() = prefs.getInt("listen_speed", 1).coerceIn(0, 2)
+        set(value) { prefs.edit().putInt("listen_speed", value.coerceIn(0, 2)).apply() }
+    private var preferOfflineAsr: Boolean
+        get() = prefs.getBoolean("prefer_offline_asr", false)
+        set(value) { prefs.edit().putBoolean("prefer_offline_asr", value).apply() }
+    private var showLivePartial: Boolean
+        get() = prefs.getBoolean("live_partial", true)
+        set(value) { prefs.edit().putBoolean("live_partial", value).apply() }
+    // Mga hint sa recognizer kung gaano katagal ang katahimikan bago ituring na tapos ang pangungusap
+    private fun listenCompleteSilenceMs(): Long = when (listenSpeed) { 0 -> 600L; 2 -> 1100L; else -> 750L }
+    private fun listenPossiblySilenceMs(): Long = when (listenSpeed) { 0 -> 400L; 2 -> 800L; else -> 500L }
+    // Sariling endpointing: kapag hindi na nagbabago ang partial text nang ganito katagal, tapusin na ang pakikinig
+    private fun listenEndpointMs(): Long = when (listenSpeed) { 0 -> 380L; 2 -> 1000L; else -> 560L }
 
     private var fastCmdSeq = 0
     private var fastCmdPendingText: String? = null
@@ -3578,6 +3709,42 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    // ---- Maagang pagtatapos ng pangungusap (endpointing mula sa partial results) ----
+    // Ang EXTRA_SPEECH_INPUT_* silence hints ay madalas HINDI sinusunod ng Google recognizer, kaya tayo na mismo ang
+    // nagtatapos: kapag hindi na nagbabago ang partial text, tinatawag ang stopListening() para lumabas agad ang final.
+    private val endpointHandler = Handler(android.os.Looper.getMainLooper())
+    private var endpointPartial: String? = null
+    private var endpointSeq = 0
+
+    private fun cancelEndpoint() {
+        endpointSeq++
+        endpointPartial = null
+        endpointHandler.removeCallbacksAndMessages(null)
+    }
+
+    private fun scheduleEndpointFromPartial(partial: String) {
+        if (!micEngineAndroid || androidMicPaused || !androidListening) return
+        if (partial == endpointPartial) return            // hindi nagbago - tuloy ang timer
+        endpointPartial = partial
+        val seq = ++endpointSeq
+        endpointHandler.removeCallbacksAndMessages(null)
+        val words = partial.trim().split(Regex("\\s+")).size
+        var wait = listenEndpointMs()
+        if (stripWakeWord(partial) == "") wait += 700L    // "Rustech" pa lang - hintayin ang utos na kasunod
+        else if (words <= 1) wait += 200L
+        endpointHandler.postDelayed({
+            if (seq != endpointSeq || shuttingDown || !androidListening || androidMicPaused) return@postDelayed
+            endpointPartial = null
+            try { androidRecognizer?.stopListening() } catch (_: Throwable) {}
+        }, wait)
+    }
+
+    /** Ipakita sa status ang naririnig habang nagsasalita (para alam mong nakikinig ang robot). */
+    private fun showLivePartialText(partial: String) {
+        if (!showLivePartial || isSpeaking || robotSleeping) return
+        statusText.text = "🎤 $partial"
+    }
+
     private val androidRecognitionListener = object : android.speech.RecognitionListener {
         override fun onReadyForSpeech(params: Bundle?) {}
         override fun onBeginningOfSpeech() {}
@@ -3591,6 +3758,8 @@ class MainActivity : ComponentActivity() {
             val list = partialResults?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION).orEmpty()
             val texts = list.map { normalizeAndroidText(it) }.filter { it.isNotEmpty() }
             if (texts.isEmpty()) return
+            showLivePartialText(texts.first())
+            scheduleEndpointFromPartial(texts.first())   // tapusin agad kapag huminto ka na
             onPartialWakeCandidate(texts.first())   // maagang wake response (hindi na hintayin ang final)
             if (!hasStopWord(texts)) {
                 onPartialFastCommand(texts)         // eksaktong utos? gawin na agad kapag stable na
@@ -3605,6 +3774,7 @@ class MainActivity : ComponentActivity() {
 
         override fun onResults(results: Bundle?) {
             resetPartialWake()
+            cancelEndpoint()
             cancelFastCmd()
             androidListening = false
             androidErrorStreak = 0
@@ -3632,11 +3802,12 @@ class MainActivity : ComponentActivity() {
                 if (!stopAlreadyHandled && !alreadyFast) handleRecognizedCandidates(pairs)
             }
             // Kung nagsalita ang robot habang pinoproseso (naka-pause na), ang resume na ang magsisimula ulit
-            if (!androidMicPaused) scheduleAndroidRestart(50L)
+            if (!androidMicPaused) scheduleAndroidRestart(30L)
         }
 
         override fun onError(error: Int) {
             resetPartialWake()
+            cancelEndpoint()
             cancelFastCmd()
             androidListening = false
             if (shuttingDown || !micEngineAndroid) return
@@ -3656,12 +3827,17 @@ class MainActivity : ComponentActivity() {
                 SpeechRecognizer.ERROR_NO_MATCH, SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> {
                     // Normal lang ito kapag tahimik - ulit lang
                     androidErrorStreak = 0
-                    scheduleAndroidRestart(120L)
+                    scheduleAndroidRestart(80L)
                 }
                 SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS -> {
                     statusText.text = tr("❌ Walang mic permission ang Android recognizer")
                 }
-                12, 13 -> {   // ERROR_LANGUAGE_NOT_SUPPORTED / ERROR_LANGUAGE_UNAVAILABLE (Android 12+)
+                12, 13 -> if (preferOfflineAsr) {
+                    // Walang offline language pack - ibalik sa online (hindi na kailangang gawin mo pa)
+                    preferOfflineAsr = false
+                    addVoiceLogEntry("Mic", "walang offline language pack ($error) - ibinalik sa online recognizer")
+                    scheduleAndroidRestart(300L, recreate = true)
+                } else {   // ERROR_LANGUAGE_NOT_SUPPORTED / ERROR_LANGUAGE_UNAVAILABLE (Android 12+)
                     statusText.text = tr("❌ Hindi suportado ng Android recognizer ang wika ({0}). Subukan ang Vosk sa Menu.", androidSpeechLang())
                     addVoiceLogEntry("Mic", "Android recognizer language error $error")
                 }
@@ -3787,117 +3963,130 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun showMicEngineDialog() {
-        val engineSwitch = Switch(this).apply {
-            text = tr("🌐 Gamitin ang Android Speech Recognizer (Google)")
-            isChecked = micEngineAndroidPref
-            setPadding(0, 16, 0, 8)
-        }
-        val engineNote = TextView(this).apply {
-            text = tr("OFF = Vosk (offline, Filipino model sa loob ng app). ON = built-in na speech recognizer ng phone: karaniwang mas tumpak sa Taglish at hindi na kailangan ng malaking model, pero kailangan ng internet at may maliit na pagitan sa bawat pakikinig.")
-            textSize = 12f
-            setPadding(0, 0, 0, 24)
-        }
-        val beepSwitch = Switch(this).apply {
-            text = tr("🔇 I-mute ang beep ng Android mic")
-            isChecked = androidMuteBeep
-            setPadding(0, 8, 0, 8)
-        }
-        val beepNote = TextView(this).apply {
-            text = tr("Pansamantalang imu-mute ang notification/system sounds HABANG nakikinig lang ang mic, at ibabalik agad pagkatapos. Kung may phone na ayaw payagan nito, i-OFF ito.")
-            textSize = 12f
-            setPadding(0, 0, 0, 8)
-        }
-        val fastSwitch = Switch(this).apply {
-            text = tr("⚡ Mabilis na utos (Android)")
-            isChecked = fastPartialCmd
-            setPadding(0, 16, 0, 8)
-        }
-        val fastNote = TextView(this).apply {
-            text = tr("Kapag eksaktong trigger ng isang custom command ang sinabi mo (hal. \"abante\"), gagawin na agad ng robot kahit hindi pa tapos ang recognizer - mas mabilis na sagot, parang Alexa. I-OFF kung may nagkakamaling utos.")
-            textSize = 12f
-            setPadding(0, 0, 0, 8)
-        }
-        val alexaSwitch = Switch(this).apply {
-            text = tr("🎚️ Alexa-style na pandinig (Vosk)")
-            isChecked = alexaMic
-            setPadding(0, 16, 0, 8)
-        }
-        val alexaNote = TextView(this).apply {
-            text = tr("Para sa Vosk: kusang pinapalakas ang mahinang boses (auto-gain), tinatanggal ang ugong/ingay, at tahimik ang pinapasok sa Vosk kapag walang nagsasalita. Mas malayo ang abot ng boses mo.")
-            textSize = 12f
-            setPadding(0, 0, 0, 8)
-        }
-        val gainInput = EditText(this).apply {
-            hint = "Max boost 1-30 (default 15)"
-            inputType = InputType.TYPE_CLASS_NUMBER
-            setText(alexaMaxGain.toString())
-        }
-        val gateSwitch = Switch(this).apply {
-            text = tr("🔕 Noise gate (tahimik kapag walang nagsasalita)")
-            isChecked = alexaGate
-            setPadding(0, 8, 0, 8)
-        }
-        val cloudSwitch = Switch(this).apply {
-            text = tr("☁️ Cloud Whisper (Groq) - parang Alexa")
-            isChecked = cloudAsrEnabled
-            setPadding(0, 24, 0, 8)
-        }
-        val cloudNote = TextView(this).apply {
-            text = tr("Pinakamalapit sa Alexa: ang boses mo ay dadaan sa auto-gain/noise gate ng app, tapos sa Whisper (Groq) na mas tumpak sa Taglish at malayuang boses. Kailangan ng internet at libreng Groq API key (console.groq.com, walang credit card). Libre: 20 request/minuto at 2,000/araw. Kapag naka-ON ito, ito ang gagamitin kapalit ng Android recognizer/Vosk.")
-            textSize = 12f
-            setPadding(0, 0, 0, 8)
-        }
-        val groqKeyInput = EditText(this).apply {
-            hint = "Groq API key (gsk_...)"
-            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
-            setText(groqApiKey)
-            setSingleLine(true)
-        }
-        val accurateSwitch = Switch(this).apply {
-            text = tr("🎯 Mas tumpak (whisper-large-v3) - OFF = turbo, mas mabilis")
-            isChecked = groqAccurate
-            setPadding(0, 8, 0, 8)
-        }
-        val box = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(48, 16, 48, 16)
-            addView(cloudSwitch)
-            addView(cloudNote)
-            addView(groqKeyInput)
-            addView(accurateSwitch)
-            addView(engineSwitch)
-            addView(engineNote)
-            addView(beepSwitch)
-            addView(beepNote)
-            addView(fastSwitch)
-            addView(fastNote)
-            addView(alexaSwitch)
-            addView(alexaNote)
-            addView(gainInput)
-            addView(gateSwitch)
-        }
+        val kit = settingsKit
+        val page = kit.page()
+
+        val speedLabels = listOf(tr("Mabilis"), tr("Balanced"), tr("Matiyaga"))
+        val engineName = if (cloudModeOn) "☁️ Whisper" else if (micEngineAndroid) "🌐 Android" else "📴 Vosk"
+        kit.add(
+            page,
+            kit.hero(
+                "🎙️", "Voice Engine", tr("Paano nakikinig si Rustech"),
+                listOf(
+                    kit.chip(engineName, true),
+                    kit.chip("⚡ " + speedLabels[listenSpeed.coerceIn(0, 2)], micEngineAndroid),
+                    kit.chip(if (wakeEnabled) "🔔 Wake: ON" else "🔕 Wake: OFF", wakeEnabled)
+                )
+            ),
+            0
+        )
+
+        // ---------- 1) Bilis ng pakikinig ----------
+        val secSpeed = kit.section("⚡", tr("Bilis ng pakikinig"), tr("Gaano kabilis sumagot pagkatapos kang magsalita"))
+        val speedSeg = kit.segmented(speedLabels, listenSpeed.coerceIn(0, 2))
+        kit.add(secSpeed.body, speedSeg.view, 6)
+        kit.add(
+            secSpeed.body,
+            kit.note(
+                tr("Mabilis = sasagot agad kapag saglit kang huminto (halos 0.4 segundo), pero baka maputol kung mabagal kang magsalita. Matiyaga = hinihintay ang buong pangungusap. Gumagana sa Android recognizer."),
+                SettingsKit.INFO
+            ),
+            8
+        )
+        val fastRow = kit.switchRow(
+            tr("⚡ Mabilis na utos"),
+            tr("Kapag eksaktong trigger ng Mga Utos ang sinabi mo (hal. \"abante\"), gagawin na agad kahit hindi pa tapos ang recognizer."),
+            fastPartialCmd
+        )
+        val liveRow = kit.switchRow(
+            tr("📝 Ipakita ang naririnig (live)"),
+            tr("Lalabas sa status ang naririnig habang nagsasalita ka, para alam mong nakikinig ang robot."),
+            showLivePartial
+        )
+        kit.add(secSpeed.body, fastRow.view, 8)
+        kit.add(secSpeed.body, liveRow.view, 0)
+        kit.add(page, secSpeed.card, 12)
+
+        // ---------- 2) Android recognizer ----------
+        val secAndroid = kit.section("🌐", tr("Android recognizer (Google)"), tr("Built-in na speech recognizer ng phone"))
+        val engineRow = kit.switchRow(
+            tr("Gamitin ang Android Speech Recognizer"),
+            tr("OFF = Vosk (offline, Filipino model sa loob ng app). ON = built-in ng phone: karaniwang mas tumpak sa Taglish at hindi na kailangan ng malaking model."),
+            micEngineAndroidPref
+        )
+        val offlineRow = kit.switchRow(
+            tr("📴 Mas gusto ang offline"),
+            tr("Kung naka-download ang language pack sa Google app, walang internet at mas maliit ang delay. Kung wala, kusang babalik sa online."),
+            preferOfflineAsr
+        )
+        val beepRow = kit.switchRow(
+            tr("🔇 I-mute ang beep ng Android mic"),
+            tr("Pansamantalang imu-mute ang notification/system sounds HABANG nakikinig lang ang mic. Kung may phone na ayaw payagan nito, i-OFF."),
+            androidMuteBeep
+        )
+        kit.add(secAndroid.body, engineRow.view, 6)
+        kit.add(secAndroid.body, offlineRow.view, 0)
+        kit.add(secAndroid.body, beepRow.view, 0)
+        kit.add(page, secAndroid.card, 12)
+
+        // ---------- 3) Cloud Whisper ----------
+        val secCloud = kit.section("☁️", "Cloud Whisper (Groq)", tr("Pinakamalapit sa Alexa"), 0x335B8CFF)
+        val cloudRow = kit.switchRow(
+            tr("Gamitin ang Cloud Whisper"),
+            tr("Dadaan ang boses sa auto-gain/noise gate ng app, tapos sa Whisper (Groq): mas tumpak sa Taglish at malayuang boses. Kapag ON, ito ang gagamitin kapalit ng Android/Vosk."),
+            cloudAsrEnabled
+        )
+        val groqField = kit.field(
+            "Groq API key", "gsk_...", groqApiKey, secret = true,
+            helper = tr("Libre sa console.groq.com (walang credit card): 20 request/minuto at 2,000/araw.")
+        )
+        val accurateRow = kit.switchRow(
+            tr("🎯 Mas tumpak (whisper-large-v3)"),
+            tr("OFF = turbo, mas mabilis."),
+            groqAccurate
+        )
+        kit.add(secCloud.body, cloudRow.view, 6)
+        kit.add(secCloud.body, groqField.view, 8)
+        kit.add(secCloud.body, accurateRow.view, 6)
+        kit.add(page, secCloud.card, 12)
+
+        // ---------- 4) Alexa-style (Vosk) ----------
+        val secAlexa = kit.section("🎚️", tr("Alexa-style na pandinig (Vosk)"), tr("Auto-gain at noise gate"), 0x33FFB84D)
+        val alexaRow = kit.switchRow(
+            tr("Alexa-style na pandinig"),
+            tr("Kusang pinapalakas ang mahinang boses, tinatanggal ang ugong, at tahimik ang pinapasok sa Vosk kapag walang nagsasalita."),
+            alexaMic
+        )
+        val gainSlider = kit.slider(tr("Max boost"), tr("Gaano kalakas ang pinakamataas na dagdag sa mahinang boses (default 15)."), 1, 30, alexaMaxGain, "×")
+        val gateRow = kit.switchRow(tr("🔕 Noise gate"), tr("Tahimik kapag walang nagsasalita."), alexaGate)
+        kit.add(secAlexa.body, alexaRow.view, 6)
+        kit.add(secAlexa.body, gainSlider.view, 4)
+        kit.add(secAlexa.body, gateRow.view, 2)
+        kit.add(page, secAlexa.card, 12)
 
         ModernDialog()
-            .setTitle("🎙️ Voice Engine")
-            .setView(ScrollView(this).apply { addView(box) })
+            .setView(kit.scroll(page))
             .setPositiveButton(tr("I-save")) { _, _ ->
-                val newGroqKey = groqKeyInput.text.toString().trim()
-                val cloudChanged = cloudSwitch.isChecked != cloudAsrEnabled || newGroqKey != groqApiKey ||
-                    accurateSwitch.isChecked != groqAccurate
-                val engineChanged = engineSwitch.isChecked != micEngineAndroidPref || cloudChanged
-                cloudAsrEnabled = cloudSwitch.isChecked
+                val newGroqKey = groqField.text.trim()
+                val cloudChanged = cloudRow.isChecked != cloudAsrEnabled || newGroqKey != groqApiKey ||
+                    accurateRow.isChecked != groqAccurate
+                val engineChanged = engineRow.isChecked != micEngineAndroidPref || cloudChanged
+                cloudAsrEnabled = cloudRow.isChecked
                 groqApiKey = newGroqKey
-                groqAccurate = accurateSwitch.isChecked
-                androidMuteBeep = beepSwitch.isChecked
-                fastPartialCmd = fastSwitch.isChecked
-                val newGain = gainInput.text.toString().toIntOrNull()?.coerceIn(1, 30) ?: alexaMaxGain
-                val alexaChanged = alexaSwitch.isChecked != alexaMic || gateSwitch.isChecked != alexaGate || newGain != alexaMaxGain
-                alexaMic = alexaSwitch.isChecked
-                alexaGate = gateSwitch.isChecked
+                groqAccurate = accurateRow.isChecked
+                androidMuteBeep = beepRow.isChecked
+                fastPartialCmd = fastRow.isChecked
+                showLivePartial = liveRow.isChecked
+                listenSpeed = speedSeg.selected
+                preferOfflineAsr = offlineRow.isChecked
+                val newGain = gainSlider.value.coerceIn(1, 30)
+                val alexaChanged = alexaRow.isChecked != alexaMic || gateRow.isChecked != alexaGate || newGain != alexaMaxGain
+                alexaMic = alexaRow.isChecked
+                alexaGate = gateRow.isChecked
                 alexaMaxGain = newGain
                 if (!androidMuteBeep) applyAndroidBeepMute(false)
-                micEngineAndroidPref = engineSwitch.isChecked
-                if (cloudSwitch.isChecked && newGroqKey.isBlank()) {
+                micEngineAndroidPref = engineRow.isChecked
+                if (cloudRow.isChecked && newGroqKey.isBlank()) {
                     Toast.makeText(this, tr("Walang Groq API key - hindi pa magagamit ang Cloud Whisper"), Toast.LENGTH_LONG).show()
                 }
                 if (engineChanged || (alexaChanged && cloudModeOn)) {
@@ -3911,6 +4100,7 @@ class MainActivity : ComponentActivity() {
             }
             .setNegativeButton("Cancel", null)
             .showImmersive()
+        kit.staggerIn(page)
     }
 
     private fun averageConfidence(json: JSONObject?): Float {
@@ -5813,9 +6003,15 @@ class MainActivity : ComponentActivity() {
             return
         }
 
-        statusText.text = "🤖 Rustech: $text"
+        statusText.text = (if (reply.searched) "🌐 " else "") + "🤖 Rustech: $text"
+        if (allowAction && geminiMemoryEnabled && reply.remember.isNotBlank()) {
+            if (robotMemory.add(currentRecognizedName, reply.remember)) {
+                addVoiceLogEntry("🧬 alaala", reply.remember.take(80))
+            }
+        }
         if (text.isNotEmpty()) {
             lastRobotReplyTime = System.currentTimeMillis()
+            if (allowAction) applyGeminiMood(reply, text)
             speak(text)
             // Ang sagot sa vision ("ano nakikita mo") ay hiwalay na call - isulat din sa history para
             // makapag-follow-up ka ("ano pa?", "anong kulay niya?").
@@ -5840,7 +6036,7 @@ class MainActivity : ComponentActivity() {
             executeEsp32Actions(espAction)
         }
 
-        addVoiceLogEntry(heardText, "gemini → \"${text.take(70)}\" [$action]")
+        addVoiceLogEntry(heardText, "gemini${if (reply.searched) " 🌐" else ""} → \"${text.take(70)}\" [$action${if (reply.mood.isNotEmpty()) "/${reply.mood}" else ""}]")
     }
 
     private fun onGeminiFail(candidates: List<String>, fail: GeminiBrain.Result.Fail) {
@@ -7623,139 +7819,156 @@ class MainActivity : ComponentActivity() {
     // ---------- Enroll UI ----------
 
     private fun showGeminiSettingsDialog() {
-        val container = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(48, 24, 48, 24)
-        }
+        val kit = settingsKit
+        val page = kit.page()
+        val keyOk = geminiApiKey.isNotBlank()
+        val memCount = robotMemory.count()
 
-        val enabledSwitch = Switch(this).apply {
-            text = tr("Gamitin si Gemini (matalinong usapan)")
-            isChecked = geminiEnabled
-            setPadding(0, 8, 0, 24)
-        }
-        val ttsSwitch = Switch(this).apply {
-            text = tr("🔊 Gamitin ang App TTS (Filipino voice)")
-            isChecked = appTtsEnabled
-            setPadding(0, 0, 0, 8)
-        }
-        val ttsNote = TextView(this).apply {
-            text = tr("OFF ito kapag ang boses ng ESP32/DFPlayer na ang gagamitin, para hindi magsabay ang dalawang audio.")
-            textSize = 11f
-            setPadding(0, 0, 0, 24)
-        }
-        val elevenLabsSwitch = Switch(this).apply {
-            text = tr("🎙️ Gamitin ang ElevenLabs (mas natural na boses)")
-            isChecked = elevenLabsEnabled
-            setPadding(0, 0, 0, 8)
-        }
-        val elevenLabsNote = TextView(this).apply {
-            text = tr("May FREE TIER LIMIT ang ElevenLabs (character quota kada buwan). Pag naubos na o may error, AWTOMATIKONG babalik sa lokal na Android TTS habang naka-ON pa rin ang switch na ito - pero pwede mo ring i-OFF dito anumang oras para talagang bumalik sa lokal na TTS.")
-            textSize = 11f
-            setPadding(0, 0, 0, 16)
-        }
-        val elevenLabsKeyLabel = TextView(this).apply { text = tr("ElevenLabs API key (kunin sa elevenlabs.io):") }
-        val elevenLabsKeyInput = EditText(this).apply {
-            hint = "sk_..."
-            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
-            setText(elevenLabsApiKey)
-            setSingleLine(true)
-        }
-        val elevenLabsVoiceLabel = TextView(this).apply {
-            text = "Voice ID (default: Rachel):"
-            setPadding(0, 16, 0, 0)
-        }
-        val elevenLabsVoiceInput = EditText(this).apply {
-            hint = DEFAULT_ELEVENLABS_VOICE_ID
-            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
-            setText(elevenLabsVoiceId)
-            setSingleLine(true)
-            setPadding(0, 0, 0, 24)
-        }
-        val elevenLabsBoostLabel = TextView(this).apply {
-            text = tr("🔊 Extra Volume Boost (dB, 0-40 - lagpas sa system volume):")
-        }
-        val elevenLabsBoostInput = EditText(this).apply {
-            hint = "10"
-            inputType = InputType.TYPE_CLASS_NUMBER
-            setText(elevenLabsVolumeBoostDb.toString())
-            setSingleLine(true)
-        }
-        val elevenLabsBoostNote = TextView(this).apply {
-            text = tr("0 = walang dagdag na boost. Mas mataas = mas malakas, pero posibleng magka-distortion/crackle depende sa speaker ng phone mo - subukan lang at hanapin ang sweet spot.")
-            textSize = 11f
-            setPadding(0, 0, 0, 24)
-        }
-        val usageText = TextView(this).apply {
-            text = tr("📊 Nagamit ngayong araw: {0} / {1} requests\n(nagre-reset ~3 PM oras sa Pilipinas)", geminiUsedToday(), geminiDailyLimit)
-            textSize = 13f
-            setPadding(0, 0, 0, 24)
-        }
-        val limitLabel = TextView(this).apply {
-            text = tr("Daily limit (tingnan sa AI Studio, hal. 500):")
-            setPadding(0, 24, 0, 0)
-        }
-        val limitInput = EditText(this).apply {
-            inputType = InputType.TYPE_CLASS_NUMBER
-            setText(geminiDailyLimit.toString())
-            setSingleLine(true)
-        }
-        val keyLabel = TextView(this).apply { text = tr("API key (kunin sa aistudio.google.com):") }
-        val keyInput = EditText(this).apply {
-            hint = "AIza..."
-            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
-            setText(geminiApiKey)
-            setSingleLine(true)
-        }
-        val modelLabel = TextView(this).apply {
-            text = "Model:"
-            setPadding(0, 24, 0, 0)
-        }
-        val modelInput = EditText(this).apply {
-            hint = GeminiBrain.DEFAULT_MODEL
-            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
-            setText(geminiModel)
-            setSingleLine(true)
-        }
-        val note = TextView(this).apply {
-            text = tr("Ang STOP ay laging lokal at agad. Kapag walang internet o naubos ang free quota, babalik sa dating lokal na mga utos.")
-            textSize = 12f
-            setPadding(0, 24, 0, 0)
-        }
+        kit.add(
+            page,
+            kit.hero(
+                "🧠", "Gemini AI", tr("Utak ni Rustech"),
+                listOf(
+                    kit.chip(if (geminiEnabled && keyOk) "● ON" else "○ OFF", geminiEnabled && keyOk),
+                    kit.chip("🌐 Search", geminiSearchEnabled),
+                    kit.chip("🧬 $memCount", geminiMemoryEnabled && memCount > 0),
+                    kit.chip(geminiModel.take(26), false)
+                )
+            ),
+            0
+        )
 
-        container.addView(enabledSwitch)
-        container.addView(ttsSwitch)
-        container.addView(ttsNote)
-        container.addView(elevenLabsSwitch)
-        container.addView(elevenLabsNote)
-        container.addView(elevenLabsKeyLabel)
-        container.addView(elevenLabsKeyInput)
-        container.addView(elevenLabsVoiceLabel)
-        container.addView(elevenLabsVoiceInput)
-        container.addView(elevenLabsBoostLabel)
-        container.addView(elevenLabsBoostInput)
-        container.addView(elevenLabsBoostNote)
-        container.addView(usageText)
-        container.addView(keyLabel)
-        container.addView(keyInput)
-        container.addView(modelLabel)
-        container.addView(modelInput)
-        container.addView(limitLabel)
-        container.addView(limitInput)
-        container.addView(note)
+        // ---------- 1) Utak ----------
+        val secBrain = kit.section("🧠", tr("Utak"), tr("Gaano katalino at ka-buhay ang usapan"))
+        val enabledRow = kit.switchRow(tr("Gamitin si Gemini (matalinong usapan)"), null, geminiEnabled)
+        val searchRow = kit.switchRow(
+            tr("🌐 Internet search (Google)"),
+            tr("Para sa balita, presyo, panahon, score at iba pang bagong impormasyon. Kusa lang itong gagamitin kapag kailangan ng tanong; kung hindi suportado ng model o naubos, babalik sa normal na sagot."),
+            geminiSearchEnabled
+        )
+        val moodRow = kit.switchRow(
+            tr("😊 Mata na sumasabay sa sagot"),
+            tr("Pipili si Gemini ng expression (masaya, malungkot, gulat, in love...) habang sinasabi ang sagot."),
+            geminiMoodEyes
+        )
+        val memRow = kit.switchRow(
+            tr("🧬 Alaala tungkol sa kausap"),
+            tr("Tatandaan ni Rustech ang mga sinabi mo tungkol sa sarili mo (paboritong pagkain, pangalan ng alaga...). Naka-save lang sa phone na ito at hindi kasama sa Export."),
+            geminiMemoryEnabled
+        )
+        kit.add(secBrain.body, enabledRow.view, 6)
+        kit.add(secBrain.body, searchRow.view, 0)
+        kit.add(secBrain.body, moodRow.view, 0)
+        kit.add(secBrain.body, memRow.view, 0)
+        if (memCount > 0) {
+            val facts = robotMemory.factsFor(currentRecognizedName).takeLast(4)
+            if (facts.isNotEmpty()) {
+                kit.add(
+                    secBrain.body,
+                    kit.note(tr("Naaalala ko ngayon: ") + facts.joinToString("; "), SettingsKit.INFO),
+                    8
+                )
+            }
+            var armed = false
+            kit.add(
+                secBrain.body,
+                kit.actionButton(tr("🗑️ Burahin ang alaala ({0})", memCount), danger = true) { btn ->
+                    if (!armed) {
+                        armed = true
+                        btn.text = tr("Sigurado ka? Pindutin ulit para burahin")
+                    } else {
+                        robotMemory.clearAll()
+                        btn.text = tr("✅ Nabura na ang alaala")
+                        btn.isEnabled = false
+                        btn.alpha = 0.5f
+                        statusText.text = tr("🧠 Nabura ang alaala ni Rustech")
+                    }
+                },
+                8
+            )
+        }
+        kit.add(page, secBrain.card, 12)
+
+        // ---------- 2) Koneksyon ----------
+        val secKey = kit.section("🔑", tr("Koneksyon"), tr("API key, model at daily limit"), 0x335B8CFF)
+        kit.add(
+            secKey.body,
+            kit.usageBar(
+                geminiUsedToday(), geminiDailyLimit,
+                tr("📊 Nagamit ngayong araw: {0} / {1}", geminiUsedToday(), geminiDailyLimit)
+            ),
+            6
+        )
+        kit.add(secKey.body, kit.note(tr("Nagre-reset ~3 PM oras sa Pilipinas."), SettingsKit.INFO), 6)
+        val keyField = kit.field(
+            tr("API key (kunin sa aistudio.google.com)"), "AIza...", geminiApiKey, secret = true
+        )
+        val modelField = kit.field(
+            "Model", GeminiBrain.DEFAULT_MODEL, geminiModel,
+            helper = tr("Kung nag-shutdown o nagbago ang pangalan ng model, palitan dito. Kapag hindi na mahanap, kusang babalik sa default.")
+        )
+        val modelChips = kit.chips(
+            listOf(GeminiBrain.DEFAULT_MODEL, "gemini-2.5-flash-lite", "gemini-2.5-flash")
+        ) { picked -> modelField.edit.setText(picked) }
+        val limitField = kit.field(
+            tr("Daily limit (tingnan sa AI Studio, hal. 500)"), "500", geminiDailyLimit.toString(), numeric = true
+        )
+        kit.add(secKey.body, keyField.view, 10)
+        kit.add(secKey.body, modelField.view, 12)
+        kit.add(secKey.body, modelChips, 8)
+        kit.add(secKey.body, limitField.view, 12)
+        kit.add(
+            secKey.body,
+            kit.note(tr("Ang STOP ay laging lokal at agad. Kapag walang internet o naubos ang free quota, babalik sa dating lokal na mga utos."), SettingsKit.INFO),
+            10
+        )
+        kit.add(page, secKey.card, 12)
+
+        // ---------- 3) Boses ----------
+        val secVoice = kit.section("🔊", tr("Boses"), tr("Paano nagsasalita ang robot"), 0x33FFB84D)
+        val ttsRow = kit.switchRow(
+            tr("🔊 Gamitin ang App TTS (Filipino voice)"),
+            tr("OFF ito kapag ang boses ng ESP32/DFPlayer na ang gagamitin, para hindi magsabay ang dalawang audio."),
+            appTtsEnabled
+        )
+        val elevenRow = kit.switchRow(
+            tr("🎙️ Gamitin ang ElevenLabs (mas natural na boses)"),
+            tr("May FREE TIER LIMIT ang ElevenLabs. Pag naubos o may error, AWTOMATIKONG babalik sa lokal na Android TTS habang naka-ON pa ang switch na ito."),
+            elevenLabsEnabled
+        )
+        val elevenKeyField = kit.field(
+            tr("ElevenLabs API key (kunin sa elevenlabs.io)"), "sk_...", elevenLabsApiKey, secret = true
+        )
+        val elevenVoiceField = kit.field(
+            "Voice ID (default: Rachel)", DEFAULT_ELEVENLABS_VOICE_ID, elevenLabsVoiceId
+        )
+        val boostSlider = kit.slider(
+            tr("🔊 Extra Volume Boost"),
+            tr("Lagpas sa system volume. 0 = walang dagdag. Mas mataas = mas malakas, pero posibleng mag-crackle depende sa speaker."),
+            0, 40, elevenLabsVolumeBoostDb, " dB"
+        )
+        kit.add(secVoice.body, ttsRow.view, 6)
+        kit.add(secVoice.body, elevenRow.view, 0)
+        kit.add(secVoice.body, elevenKeyField.view, 8)
+        kit.add(secVoice.body, elevenVoiceField.view, 10)
+        kit.add(secVoice.body, boostSlider.view, 10)
+        kit.add(page, secVoice.card, 12)
 
         ModernDialog()
-            .setTitle("🧠 Gemini AI")
-            .setView(ScrollView(this).apply { addView(container) })
+            .setView(kit.scroll(page))
             .setPositiveButton("Save") { _, _ ->
-                geminiEnabled = enabledSwitch.isChecked
-                appTtsEnabled = ttsSwitch.isChecked
-                elevenLabsEnabled = elevenLabsSwitch.isChecked
-                elevenLabsApiKey = elevenLabsKeyInput.text.toString()
-                elevenLabsVoiceId = elevenLabsVoiceInput.text.toString()
-                elevenLabsBoostInput.text.toString().trim().toIntOrNull()?.let { elevenLabsVolumeBoostDb = it }
-                geminiApiKey = keyInput.text.toString()
-                geminiModel = modelInput.text.toString()
-                limitInput.text.toString().trim().toIntOrNull()?.let { geminiDailyLimit = it }
+                geminiEnabled = enabledRow.isChecked
+                geminiSearchEnabled = searchRow.isChecked
+                geminiMoodEyes = moodRow.isChecked
+                geminiMemoryEnabled = memRow.isChecked
+                appTtsEnabled = ttsRow.isChecked
+                elevenLabsEnabled = elevenRow.isChecked
+                elevenLabsApiKey = elevenKeyField.text
+                elevenLabsVoiceId = elevenVoiceField.text
+                elevenLabsVolumeBoostDb = boostSlider.value
+                geminiApiKey = keyField.text
+                geminiModel = modelField.text
+                limitField.text.trim().toIntOrNull()?.let { geminiDailyLimit = it }
                 geminiCooldownUntil = 0L
                 statusText.text = if (geminiEnabled && geminiApiKey.isNotBlank())
                     tr("🧠 Gemini naka-on ({0})", geminiModel) else tr("🧠 Gemini naka-off")
@@ -7766,6 +7979,7 @@ class MainActivity : ComponentActivity() {
             }
             .setNegativeButton("Cancel", null)
             .showImmersive()
+        kit.staggerIn(page)
     }
 
     // ======================= ALARM (ESP32 main.cpp V5.5.0) =======================
