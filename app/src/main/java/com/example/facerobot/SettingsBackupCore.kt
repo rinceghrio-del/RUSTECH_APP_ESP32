@@ -30,11 +30,11 @@ object SettingsBackupCore {
     }
 
     /** Hindi kailanman isinasama: mga bilang/cache na sa device lang na iyon. */
-    private val NEVER_KEYS = setOf("gemini_count", "gemini_count_day", "rm_info")
+    private val NEVER_KEYS = setOf("gemini_count", "gemini_count_day", "rm_info", "robot_memory_json")
 
     /** Mga lihim. Isinasama LAMANG kapag pinili ni user ang "isama ang secrets". */
     private val SECRET_KEYS = setOf(
-        "gemini_api_key", "elevenlabs_api_key",
+        "gemini_api_key", "elevenlabs_api_key", "groq_api_key",
         "tuya_access_id", "tuya_access_secret", "tuya_local_key"
     )
 
