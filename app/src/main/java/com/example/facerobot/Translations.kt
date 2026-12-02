@@ -6,6 +6,17 @@ package com.example.facerobot
  */
 object Translations {
     val en: Map<String, String> = mapOf(
+        "walang nagawang audio" to "no audio could be produced",
+        "hindi maabot ang ESP32 voice ({0})" to "can't reach the ESP32 voice ({0})",
+        "⏳ Sinusubukan..." to "⏳ Testing...",
+        "❌ Hindi maabot ang ESP32" to "❌ Can't reach the ESP32",
+        "🔔 Tumunog ba? (pindutin ulit para ulitin)" to "🔔 Did it ring? (tap again to repeat)",
+        "⚠️ Walang voice module - i-flash ang V5.6.0 firmware" to "⚠️ No voice module - flash the V5.6.0 firmware",
+        "📡 Ilabas ang boses sa ESP32 speaker" to "📡 Output the voice on the ESP32 speaker",
+        "Ipapadala ng app ang boses sa ESP32 (MAX98357A) sa WiFi para mas malakas ang labas. Kailangang naka-ON ang App TTS. Kung hindi maabot ang ESP32, babalik muna sa boses ng phone." to "The app sends the voice to the ESP32 (MAX98357A) over WiFi for louder output. App TTS must be ON. If the ESP32 can't be reached, it falls back to the phone's voice.",
+        "🔔 Test tone sa ESP32" to "🔔 Test tone on the ESP32",
+        "✅ Nakita ng app ang voice module ng ESP32 firmware." to "✅ The app found the ESP32 firmware's voice module.",
+        "ℹ️ Hindi pa nakikita ang voice module sa ESP32 (|VOX=1 sa /ping). I-flash ang V5.6.0 firmware at i-wire ang MAX98357A." to "ℹ️ The voice module isn't visible on the ESP32 yet (|VOX=1 in /ping). Flash the V5.6.0 firmware and wire the MAX98357A.",
         "API key (kunin sa aistudio.google.com)" to "API key (get it at aistudio.google.com)",
         "API key, model at daily limit" to "API key, model and daily limit",
         "Alexa-style na pandinig" to "Alexa-style listening",
