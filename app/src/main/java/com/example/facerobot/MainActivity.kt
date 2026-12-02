@@ -6315,11 +6315,14 @@ class MainActivity : ComponentActivity() {
         engine.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
             override fun onStart(utteranceId: String?) {}
             override fun onDone(utteranceId: String?) {
+                // Pang-ESP32 voice (synthesizeToFile) - hindi ito tumutunog sa phone, hindi dapat gumalaw ang mic
+                if (utteranceId != null) espSynCallbacks.remove(utteranceId)?.let { it(true); return }
                 // Huling piraso lang ng sagot ang nag-a-unpause ng mic.
                 if (utteranceId?.endsWith("_last") == true) scheduleMicResume()
             }
             @Deprecated("Deprecated in Java")
             override fun onError(utteranceId: String?) {
+                if (utteranceId != null) espSynCallbacks.remove(utteranceId)?.let { it(false); return }
                 scheduleMicResume()
             }
         })
@@ -6555,6 +6558,9 @@ class MainActivity : ComponentActivity() {
         // Nagsasalita habang gising? Ibalik ang follow-up window pagkatapos (tingnan ang resumeMicRunnable)
         if (wakeEnabled && System.currentTimeMillis() < awakeUntil) extendWakeOnResume = true
 
+        // V5.6.0: boses sa ESP32 speaker (MAX98357A) kung naka-ON at maabot
+        if (speakViaEsp(clean)) return
+
         ensureMaxMediaVolume()
 
         if (elevenLabsEnabled && elevenLabsApiKey.isNotBlank()) {
@@ -6588,6 +6594,214 @@ class MainActivity : ComponentActivity() {
         } catch (e: Exception) {
             // hindi kritikal - basta hindi mag-crash
         }
+    }
+
+    // ======================= BOSES SA ESP32 (MAX98357A) =======================
+    // Kapag naka-ON, ang boses (ElevenLabs o Android TTS) ay ginagawang PCM at ipinapadala sa ESP32 sa WiFi
+    // (TCP 8765, tingnan ang EspVoiceClient / robot_voice.h) para doon patugtugin sa MAX98357A - mas malakas.
+    // Kung hindi maabot ang ESP32, awtomatikong babalik sa boses ng phone (at susubukan ulit pagkalipas ng 30s).
+    private val espVoice by lazy { EspVoiceClient() }
+    private val espWork = java.util.concurrent.Executors.newSingleThreadExecutor()
+    private val espSynCallbacks = java.util.concurrent.ConcurrentHashMap<String, (Boolean) -> Unit>()
+    @Volatile private var espVoiceFailUntil = 0L
+    @Volatile private var espVoiceReady = false      // galing sa /ping ("|VOX=1") - may voice module ang firmware
+    private val espVoiceRate = 22050
+    private var espVoiceEnabled: Boolean
+        get() = prefs.getBoolean("esp_voice", false)
+        set(value) { prefs.edit().putBoolean("esp_voice", value).apply() }
+
+    private fun espVoiceHost(): String = esp32BaseUrl.removePrefix("http://").substringBefore(":")
+
+    /** true = hinawakan na ng ESP voice ang pagsasalita; false = ituloy ang normal na boses ng phone. */
+    private fun speakViaEsp(clean: String): Boolean {
+        if (!espVoiceEnabled || System.currentTimeMillis() < espVoiceFailUntil) return false
+        ttsHandler.removeCallbacks(resumeMicRunnable)
+        isSpeaking = true
+        setMicPaused(true)
+        armMicWatchdog(clean, 25_000L)
+        val useEleven = elevenLabsEnabled && elevenLabsApiKey.isNotBlank()
+        obtainPcmForEsp(clean, useEleven) { pcm ->
+            if (pcm == null) {
+                runOnUi { espFallback(clean, useEleven, tr("walang nagawang audio"), blockEsp = false) }
+            } else {
+                sendPcmToEsp(pcm, clean, useEleven)
+            }
+        }
+        return true
+    }
+
+    private fun espFallback(clean: String, useEleven: Boolean, reason: String, blockEsp: Boolean) {
+        if (blockEsp) espVoiceFailUntil = System.currentTimeMillis() + 30_000L
+        addVoiceLogEntry("ESP voice", "$reason - gamit muna ang boses ng phone")
+        if (useEleven) speakWithElevenLabs(clean) else speakWithLocalTts(clean)
+    }
+
+    private fun obtainPcmForEsp(clean: String, useEleven: Boolean, cb: (PcmUtil.Pcm?) -> Unit) {
+        if (!useEleven) {
+            synthLocalPcm(clean, cb)
+            return
+        }
+        fetchElevenMp3(clean) { mp3 ->
+            if (mp3 == null) {
+                synthLocalPcm(clean, cb)        // naubos/walang net ang ElevenLabs - lokal na boses pa rin, sa ESP32 pa rin
+            } else {
+                espWork.execute {
+                    val pcm = PcmUtil.decodeToMono(mp3)
+                    if (pcm == null) synthLocalPcm(clean, cb) else cb(pcm)
+                }
+            }
+        }
+    }
+
+    private fun fetchElevenMp3(clean: String, cb: (ByteArray?) -> Unit) {
+        val cached = readElevenCache(clean)
+        if (cached != null) {
+            cb(cached)
+            return
+        }
+        val json = JSONObject().apply {
+            put("text", clean)
+            put("model_id", "eleven_multilingual_v2")
+            put("voice_settings", JSONObject().apply {
+                put("stability", 0.5)
+                put("similarity_boost", 0.75)
+            })
+        }
+        val request = Request.Builder()
+            .url("https://api.elevenlabs.io/v1/text-to-speech/$elevenLabsVoiceId")
+            .addHeader("xi-api-key", elevenLabsApiKey)
+            .addHeader("Accept", "audio/mpeg")
+            .post(json.toString().toRequestBody("application/json; charset=utf-8".toMediaType()))
+            .build()
+        ttsClient.newCall(request).enqueue(object : okhttp3.Callback {
+            override fun onFailure(call: okhttp3.Call, e: java.io.IOException) {
+                addVoiceLogEntry("ElevenLabs TTS", "HTTP FAILED: ${e.message} - lokal na boses sa ESP32")
+                cb(null)
+            }
+
+            override fun onResponse(call: okhttp3.Call, response: okhttp3.Response) {
+                val code = response.code
+                val bytes = try {
+                    if (response.isSuccessful) response.body?.bytes() else null
+                } catch (e: Exception) {
+                    null
+                } finally {
+                    response.close()
+                }
+                if (bytes != null && bytes.isNotEmpty()) {
+                    writeElevenCache(clean, bytes)
+                    cb(bytes)
+                } else {
+                    addVoiceLogEntry("ElevenLabs TTS", "HTTP $code - lokal na boses sa ESP32")
+                    runOnUi { statusText.text = tr("⚠️ ElevenLabs error ({0}) - gamit muna lokal na TTS", code) }
+                    cb(null)
+                }
+            }
+        })
+    }
+
+    /** Gawing PCM (22050 Hz mono) ang boses ng Android TTS gamit ang synthesizeToFile (hindi tutunog sa phone). */
+    private fun synthLocalPcm(clean: String, cb: (PcmUtil.Pcm?) -> Unit) {
+        val engine = tts
+        if (engine == null || !ttsReady) { cb(null); return }
+        applyTtsVoiceParams()
+        val chunks = splitForSpeech(clean)
+        if (chunks.isEmpty()) { cb(null); return }
+
+        val base = "espsyn_${System.currentTimeMillis()}"
+        val ids = chunks.indices.map { "${base}_$it" }
+        val files = ids.map { File(cacheDir, "$it.wav") }
+        val remaining = java.util.concurrent.atomic.AtomicInteger(chunks.size)
+        val failed = java.util.concurrent.atomic.AtomicBoolean(false)
+        val finished = java.util.concurrent.atomic.AtomicBoolean(false)
+
+        fun finish() {
+            if (!finished.compareAndSet(false, true)) return
+            espWork.execute {
+                try {
+                    if (failed.get()) { cb(null); return@execute }
+                    val parts = files.map { f -> if (f.exists()) PcmUtil.parseWav(f.readBytes()) else null }
+                    if (parts.any { it == null }) { cb(null); return@execute }
+                    val resampled = parts.map { PcmUtil.resample(it!!.samples, it.sampleRate, espVoiceRate) }
+                    val out = ShortArray(resampled.sumOf { it.size })
+                    var o = 0
+                    for (r in resampled) { System.arraycopy(r, 0, out, o, r.size); o += r.size }
+                    cb(PcmUtil.Pcm(out, espVoiceRate))
+                } catch (e: Exception) {
+                    cb(null)
+                } finally {
+                    files.forEach { it.delete() }
+                }
+            }
+        }
+
+        fun oneDone(ok: Boolean) {
+            if (!ok) failed.set(true)
+            if (remaining.decrementAndGet() <= 0) finish()
+        }
+
+        chunks.forEachIndexed { i, chunk ->
+            espSynCallbacks[ids[i]] = { ok -> oneDone(ok) }
+            val r = engine.synthesizeToFile(chunk, null, files[i], ids[i])
+            if (r != TextToSpeech.SUCCESS) {
+                espSynCallbacks.remove(ids[i])
+                oneDone(false)
+            }
+        }
+        // Proteksyon: kung hindi tumugon ang TTS engine
+        ttsHandler.postDelayed({
+            if (!finished.get()) {
+                ids.forEach { espSynCallbacks.remove(it) }
+                failed.set(true)
+                finish()
+            }
+        }, 15_000L)
+    }
+
+    private fun sendPcmToEsp(pcm: PcmUtil.Pcm, clean: String, useEleven: Boolean) {
+        val shorts = PcmUtil.normalize(PcmUtil.resample(pcm.samples, pcm.sampleRate, espVoiceRate))
+        val bytes = PcmUtil.toLittleEndianBytes(shorts)
+        val durMs = bytes.size * 1000L / (espVoiceRate * 2L)
+        runOnUi {
+            // Eksaktong tantiya ng haba ng pagsasalita (ang 'D' mula sa ESP32 ang karaniwang magbabalik ng mic)
+            ttsHandler.removeCallbacks(resumeMicRunnable)
+            ttsHandler.postDelayed(resumeMicRunnable, durMs + 6_000L)
+        }
+        espVoice.send(espVoiceHost(), bytes, espVoiceRate) { outcome ->
+            runOnUi {
+                when (outcome) {
+                    is EspVoiceClient.Outcome.Done -> {
+                        ttsHandler.removeCallbacks(resumeMicRunnable)
+                        ttsHandler.postDelayed(resumeMicRunnable, 450L)   // hayaang mawala ang echo ng speaker bago makinig
+                    }
+                    is EspVoiceClient.Outcome.NotStarted ->
+                        espFallback(clean, useEleven, tr("hindi maabot ang ESP32 voice ({0})", outcome.reason), blockEsp = true)
+                    is EspVoiceClient.Outcome.Interrupted -> {
+                        addVoiceLogEntry("ESP voice", "naputol: ${outcome.reason}")
+                        scheduleMicResume()
+                    }
+                }
+            }
+        }
+    }
+
+    /** Test tone sa MAX98357A (hindi kailangan ng app audio) - para tingnan kung tama ang wiring. */
+    private fun sendEspVoiceTest(btn: TextView) {
+        btn.text = tr("⏳ Sinusubukan...")
+        val req = Request.Builder().url("$esp32BaseUrl/command?dir=VOICE_TEST").build()
+        httpClient.newCall(req).enqueue(object : okhttp3.Callback {
+            override fun onFailure(call: okhttp3.Call, e: java.io.IOException) {
+                runOnUi { btn.text = tr("❌ Hindi maabot ang ESP32") }
+            }
+
+            override fun onResponse(call: okhttp3.Call, response: okhttp3.Response) {
+                val ok = response.use { it.isSuccessful && (it.body?.string() ?: "").startsWith("OK") }
+                runOnUi {
+                    btn.text = if (ok) tr("🔔 Tumunog ba? (pindutin ulit para ulitin)")
+                    else tr("⚠️ Walang voice module - i-flash ang V5.6.0 firmware")
+                }
+            }
+        })
     }
 
     private fun speakWithLocalTts(clean: String) {
@@ -7947,6 +8161,24 @@ class MainActivity : ComponentActivity() {
             tr("Lagpas sa system volume. 0 = walang dagdag. Mas mataas = mas malakas, pero posibleng mag-crackle depende sa speaker."),
             0, 40, elevenLabsVolumeBoostDb, " dB"
         )
+        val espRow = kit.switchRow(
+            tr("📡 Ilabas ang boses sa ESP32 speaker"),
+            tr("Ipapadala ng app ang boses sa ESP32 (MAX98357A) sa WiFi para mas malakas ang labas. Kailangang naka-ON ang App TTS. Kung hindi maabot ang ESP32, babalik muna sa boses ng phone."),
+            espVoiceEnabled
+        )
+        val espTestBtn = kit.actionButton(tr("🔔 Test tone sa ESP32")) { btn -> sendEspVoiceTest(btn as TextView) }
+        kit.add(secVoice.body, espRow.view, 6)
+        kit.add(
+            secVoice.body,
+            kit.note(
+                if (espVoiceReady) tr("✅ Nakita ng app ang voice module ng ESP32 firmware.")
+                else tr("ℹ️ Hindi pa nakikita ang voice module sa ESP32 (|VOX=1 sa /ping). I-flash ang V5.6.0 firmware at i-wire ang MAX98357A."),
+                if (espVoiceReady) SettingsKit.ACCENT else SettingsKit.INFO
+            ),
+            6
+        )
+        kit.add(secVoice.body, espTestBtn, 8)
+        kit.add(secVoice.body, kit.divider(), 6)
         kit.add(secVoice.body, ttsRow.view, 6)
         kit.add(secVoice.body, elevenRow.view, 0)
         kit.add(secVoice.body, elevenKeyField.view, 8)
@@ -7963,6 +8195,7 @@ class MainActivity : ComponentActivity() {
                 geminiMemoryEnabled = memRow.isChecked
                 appTtsEnabled = ttsRow.isChecked
                 elevenLabsEnabled = elevenRow.isChecked
+                espVoiceEnabled = espRow.isChecked
                 elevenLabsApiKey = elevenKeyField.text
                 elevenLabsVoiceId = elevenVoiceField.text
                 elevenLabsVolumeBoostDb = boostSlider.value
@@ -8045,6 +8278,7 @@ class MainActivity : ComponentActivity() {
         val parts = body?.split("|")?.map { it.trim() } ?: return
         if (parts.firstOrNull() != "PONG") return
         val ringing = parts.contains("ALARM=1")
+        espVoiceReady = parts.contains("VOX=1")   // V5.6.0: may voice module ang firmware
         if (ringing && !alarmRinging) onAlarmRingStart()
         if (!ringing && alarmRinging) onAlarmRingEnd()
         // Walang NTP ang ESP32 (walang internet / bagong boot): ibigay ang oras ng phone para tumunog ang mga alarm.
