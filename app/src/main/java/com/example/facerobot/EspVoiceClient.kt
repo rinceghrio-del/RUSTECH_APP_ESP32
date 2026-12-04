@@ -20,15 +20,15 @@ class EspVoiceClient {
     companion object {
         const val PORT = 8765
         private const val CONNECT_TIMEOUT_MS = 1500
-        private const val HANDSHAKE_TIMEOUT_MS = 2000
+        private const val HANDSHAKE_TIMEOUT_MS = 3000
         private const val CHUNK = 4096
     }
 
     sealed class Outcome {
         /** Tapos na ang pagtugtog sa ESP32 (natanggap ang 'D'). */
         object Done : Outcome()
-        /** Hindi nakakonekta / hindi tumugon / tinanggihan bago magsimula - OK lang mag-fallback sa boses ng phone. */
-        data class NotStarted(val reason: String) : Outcome()
+        /** Hindi nagsimula. connected=false: hindi maabot ang ESP32 (offline). connected=true: nakakonekta pero hindi tumugon/busy. */
+        data class NotStarted(val reason: String, val connected: Boolean = false) : Outcome()
         /** Nagsimula na pero naputol - HUWAG nang ulitin sa phone (maririnig nang dalawang beses). */
         data class Interrupted(val reason: String) : Outcome()
     }
@@ -54,9 +54,11 @@ class EspVoiceClient {
             val s = Socket()
             socket = s
             var started = false
+            var connected = false
             try {
                 s.tcpNoDelay = true
                 s.connect(InetSocketAddress(host, PORT), CONNECT_TIMEOUT_MS)
+                connected = true
                 s.soTimeout = HANDSHAKE_TIMEOUT_MS
 
                 val header = ByteBuffer.allocate(12).order(ByteOrder.LITTLE_ENDIAN).apply {
@@ -74,7 +76,7 @@ class EspVoiceClient {
 
                 val status = inp.read()
                 if (status != 'K'.code) {
-                    onOutcome(Outcome.NotStarted("tinanggihan ng ESP32 (${if (status < 0) "walang sagot" else status.toChar().toString()})"))
+                    onOutcome(Outcome.NotStarted("tinanggihan ng ESP32 (${if (status < 0) "walang sagot" else status.toChar().toString()})", connected = true))
                     return@execute
                 }
                 started = true
@@ -97,10 +99,10 @@ class EspVoiceClient {
                 else onOutcome(Outcome.Interrupted("walang 'D' mula sa ESP32"))
             } catch (e: SocketTimeoutException) {
                 if (gen != generation) return@execute
-                onOutcome(if (started) Outcome.Interrupted("timeout") else Outcome.NotStarted("timeout"))
+                onOutcome(if (started) Outcome.Interrupted("timeout") else Outcome.NotStarted("timeout", connected))
             } catch (e: IOException) {
                 if (gen != generation) return@execute      // sinadyang isinara (cancel / bagong boses)
-                onOutcome(if (started) Outcome.Interrupted(e.message ?: "io") else Outcome.NotStarted(e.message ?: "io"))
+                onOutcome(if (started) Outcome.Interrupted(e.message ?: "io") else Outcome.NotStarted(e.message ?: "io", connected))
             } finally {
                 try { s.close() } catch (_: IOException) {}
                 if (socket === s) socket = null
