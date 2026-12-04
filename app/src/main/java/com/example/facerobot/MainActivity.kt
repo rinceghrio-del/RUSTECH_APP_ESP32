@@ -145,7 +145,7 @@ class MainActivity : ComponentActivity() {
         "kilalanin mo", "kilala mo ba ito", "kilala mo ba yan",
         "ano suot ko", "ano ang suot ko",
         "ano hawak ko", "ano ang hawak ko",
-        "tignan mo ako", "tingnan mo ako", "tignan mo ito", "tingnan mo ito"
+        "tignan mo ako", "tingnan mo ako", "tignan mo ito", "tingnan mo ito", "kuha ka ng litrato",
     )
 
     private lateinit var cameraExecutor: ExecutorService
