@@ -6604,6 +6604,7 @@ class MainActivity : ComponentActivity() {
     private val espWork = java.util.concurrent.Executors.newSingleThreadExecutor()
     private val espSynCallbacks = java.util.concurrent.ConcurrentHashMap<String, (Boolean) -> Unit>()
     @Volatile private var espVoiceFailUntil = 0L
+    @Volatile private var espSpeakSeq = 0              // bawat bagong sagot ay may bagong numero; ang luma ay hindi na gagalaw
     @Volatile private var espVoiceReady = false      // galing sa /ping ("|VOX=1") - may voice module ang firmware
     private val espVoiceRate = 22050
     private var espVoiceEnabled: Boolean
@@ -6620,11 +6621,13 @@ class MainActivity : ComponentActivity() {
         setMicPaused(true)
         armMicWatchdog(clean, 25_000L)
         val useEleven = elevenLabsEnabled && elevenLabsApiKey.isNotBlank()
+        val seq = ++espSpeakSeq
         obtainPcmForEsp(clean, useEleven) { pcm ->
+            if (seq != espSpeakSeq) return@obtainPcmForEsp          // may mas bago nang sagot - itapon ito
             if (pcm == null) {
                 runOnUi { espFallback(clean, useEleven, tr("walang nagawang audio"), blockEsp = false) }
             } else {
-                sendPcmToEsp(pcm, clean, useEleven)
+                sendPcmToEsp(pcm, clean, useEleven, seq, 0)
             }
         }
         return true
@@ -6758,7 +6761,7 @@ class MainActivity : ComponentActivity() {
         }, 15_000L)
     }
 
-    private fun sendPcmToEsp(pcm: PcmUtil.Pcm, clean: String, useEleven: Boolean) {
+    private fun sendPcmToEsp(pcm: PcmUtil.Pcm, clean: String, useEleven: Boolean, seq: Int, attempt: Int) {
         val shorts = PcmUtil.normalize(PcmUtil.resample(pcm.samples, pcm.sampleRate, espVoiceRate))
         val bytes = PcmUtil.toLittleEndianBytes(shorts)
         val durMs = bytes.size * 1000L / (espVoiceRate * 2L)
@@ -6769,13 +6772,27 @@ class MainActivity : ComponentActivity() {
         }
         espVoice.send(espVoiceHost(), bytes, espVoiceRate) { outcome ->
             runOnUi {
+                if (seq != espSpeakSeq) return@runOnUi              // luma na ito - may bago nang sagot
                 when (outcome) {
                     is EspVoiceClient.Outcome.Done -> {
                         ttsHandler.removeCallbacks(resumeMicRunnable)
                         ttsHandler.postDelayed(resumeMicRunnable, 450L)   // hayaang mawala ang echo ng speaker bago makinig
                     }
-                    is EspVoiceClient.Outcome.NotStarted ->
-                        espFallback(clean, useEleven, tr("hindi maabot ang ESP32 voice ({0})", outcome.reason), blockEsp = true)
+                    is EspVoiceClient.Outcome.NotStarted -> {
+                        if (!outcome.connected) {
+                            // Talagang hindi maabot ang ESP32 (offline) - boses ng phone muna, subukan ulit pagkalipas ng 30s
+                            espFallback(clean, useEleven, tr("hindi maabot ang ESP32 voice ({0})", outcome.reason), blockEsp = true)
+                        } else if (attempt < 2) {
+                            // Nakakonekta pero busy/hindi pa tumutugon (hal. tinatapos pa ang nakaraang boses) - ulitin
+                            ttsHandler.postDelayed({
+                                if (seq == espSpeakSeq) sendPcmToEsp(pcm, clean, useEleven, seq, attempt + 1)
+                            }, 400L)
+                        } else {
+                            // Online ang ESP32 pero ayaw tumugon - HUWAG lumipat sa phone (iwas palipat-lipat ng speaker)
+                            addVoiceLogEntry("ESP voice", "hindi tumugon ang ESP32 (${outcome.reason}) - nilaktawan ang boses na ito")
+                            scheduleMicResume()
+                        }
+                    }
                     is EspVoiceClient.Outcome.Interrupted -> {
                         addVoiceLogEntry("ESP voice", "naputol: ${outcome.reason}")
                         scheduleMicResume()
