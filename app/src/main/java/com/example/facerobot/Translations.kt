@@ -7,6 +7,10 @@ package com.example.facerobot
 object Translations {
     val en: Map<String, String> = mapOf(
         "walang nagawang audio" to "no audio could be produced",
+        "🔎 Parang Google (hanapin sa internet ang halos lahat ng tanong)" to "🔎 Like Google (search the internet for almost any question)",
+        "Kapag ON, hahanapin ni Rustech sa internet ang mga tanong na sino/ano/saan/kailan/magkano at iba pang katotohanan - hindi lang balita at presyo. Kailangang naka-ON ang Internet search sa itaas. Mas tumpak, pero mas mabagal ng ilang segundo at mas mabilis maubos ang free quota ng Gemini." to "When ON, Rustech searches the internet for who/what/where/when/how-much questions and other facts - not just news and prices. Needs Internet search above to be ON. More accurate, but a few seconds slower and it uses up the free Gemini quota faster.",
+        "📰 Balita sa Pilipinas (news feed)" to "📰 Philippine news (news feed)",
+        "Kapag nagtanong ka ng \"ano ang balita\" o \"balita tungkol sa...\", babasahin ni Rustech ang pinakabagong headline mula sa Google News Philippines (may backup na Inquirer, Manila Bulletin at Rappler) at ibabalita sa iyo. Sabihin ang \"ano pa\" para sa susunod na balita. Headline lang ang nababasa niya, hindi ang buong artikulo." to "When you ask \"what's the news\" or \"news about...\", Rustech reads the latest headlines from Google News Philippines (with Inquirer, Manila Bulletin and Rappler as backup) and tells you. Say \"what else\" for the next news. He only reads headlines, not the full article.",
         "hindi maabot ang ESP32 voice ({0})" to "can't reach the ESP32 voice ({0})",
         "⏳ Sinusubukan..." to "⏳ Testing...",
         "❌ Hindi maabot ang ESP32" to "❌ Can't reach the ESP32",
