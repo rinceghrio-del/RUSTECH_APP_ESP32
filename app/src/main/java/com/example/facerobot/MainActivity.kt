@@ -332,6 +332,14 @@ class MainActivity : ComponentActivity() {
     private var geminiSearchEnabled: Boolean
         get() = prefs.getBoolean("gemini_search", true)
         set(value) { prefs.edit().putBoolean("gemini_search", value).apply() }
+    // 🔎 "Parang Google": mas malawak ang pagpili kung kailan mag-search (sino/ano/saan/kailan/magkano...), hindi lang balita/presyo.
+    private var geminiBroadSearch: Boolean
+        get() = prefs.getBoolean("gemini_broad_search", true)
+        set(value) { prefs.edit().putBoolean("gemini_broad_search", value).apply() }
+    // 📰 Balita sa Pilipinas mula sa news feed (Google News PH + backup) kapag "balita" ang tanong.
+    private var geminiNewsEnabled: Boolean
+        get() = prefs.getBoolean("gemini_news", true)
+        set(value) { prefs.edit().putBoolean("gemini_news", value).apply() }
     private var geminiMoodEyes: Boolean
         get() = prefs.getBoolean("gemini_mood_eyes", true)
         set(value) { prefs.edit().putBoolean("gemini_mood_eyes", value).apply() }
@@ -751,7 +759,9 @@ class MainActivity : ComponentActivity() {
             knownPeople = people,
             memory = memory,
             deviceInfo = buildDeviceInfo(),
-            allowSearch = geminiSearchEnabled
+            allowSearch = geminiSearchEnabled,
+            broadSearch = geminiBroadSearch,
+            allowNews = geminiNewsEnabled
         )
     }
 
@@ -6003,7 +6013,7 @@ class MainActivity : ComponentActivity() {
             return
         }
 
-        statusText.text = (if (reply.searched) "🌐 " else "") + "🤖 Rustech: $text"
+        statusText.text = (if (reply.badge.isNotEmpty()) "${reply.badge} " else "") + "🤖 Rustech: $text"
         if (allowAction && geminiMemoryEnabled && reply.remember.isNotBlank()) {
             if (robotMemory.add(currentRecognizedName, reply.remember)) {
                 addVoiceLogEntry("🧬 alaala", reply.remember.take(80))
@@ -6036,7 +6046,7 @@ class MainActivity : ComponentActivity() {
             executeEsp32Actions(espAction)
         }
 
-        addVoiceLogEntry(heardText, "gemini${if (reply.searched) " 🌐" else ""} → \"${text.take(70)}\" [$action${if (reply.mood.isNotEmpty()) "/${reply.mood}" else ""}]")
+        addVoiceLogEntry(heardText, "gemini${if (reply.badge.isNotEmpty()) " ${reply.badge}" else ""} → \"${text.take(70)}\" [$action${if (reply.mood.isNotEmpty()) "/${reply.mood}" else ""}]")
     }
 
     private fun onGeminiFail(candidates: List<String>, fail: GeminiBrain.Result.Fail) {
@@ -8062,6 +8072,7 @@ class MainActivity : ComponentActivity() {
                 listOf(
                     kit.chip(if (geminiEnabled && keyOk) "● ON" else "○ OFF", geminiEnabled && keyOk),
                     kit.chip("🌐 Search", geminiSearchEnabled),
+                    kit.chip("📰 Balita", geminiNewsEnabled),
                     kit.chip("🧬 $memCount", geminiMemoryEnabled && memCount > 0),
                     kit.chip(geminiModel.take(26), false)
                 )
@@ -8077,6 +8088,16 @@ class MainActivity : ComponentActivity() {
             tr("Para sa balita, presyo, panahon, score at iba pang bagong impormasyon. Kusa lang itong gagamitin kapag kailangan ng tanong; kung hindi suportado ng model o naubos, babalik sa normal na sagot."),
             geminiSearchEnabled
         )
+        val broadRow = kit.switchRow(
+            tr("🔎 Parang Google (hanapin sa internet ang halos lahat ng tanong)"),
+            tr("Kapag ON, hahanapin ni Rustech sa internet ang mga tanong na sino/ano/saan/kailan/magkano at iba pang katotohanan - hindi lang balita at presyo. Kailangang naka-ON ang Internet search sa itaas. Mas tumpak, pero mas mabagal ng ilang segundo at mas mabilis maubos ang free quota ng Gemini."),
+            geminiBroadSearch
+        )
+        val newsRow = kit.switchRow(
+            tr("📰 Balita sa Pilipinas (news feed)"),
+            tr("Kapag nagtanong ka ng \"ano ang balita\" o \"balita tungkol sa...\", babasahin ni Rustech ang pinakabagong headline mula sa Google News Philippines (may backup na Inquirer, Manila Bulletin at Rappler) at ibabalita sa iyo. Sabihin ang \"ano pa\" para sa susunod na balita. Headline lang ang nababasa niya, hindi ang buong artikulo."),
+            geminiNewsEnabled
+        )
         val moodRow = kit.switchRow(
             tr("😊 Mata na sumasabay sa sagot"),
             tr("Pipili si Gemini ng expression (masaya, malungkot, gulat, in love...) habang sinasabi ang sagot."),
@@ -8089,6 +8110,8 @@ class MainActivity : ComponentActivity() {
         )
         kit.add(secBrain.body, enabledRow.view, 6)
         kit.add(secBrain.body, searchRow.view, 0)
+        kit.add(secBrain.body, broadRow.view, 0)
+        kit.add(secBrain.body, newsRow.view, 0)
         kit.add(secBrain.body, moodRow.view, 0)
         kit.add(secBrain.body, memRow.view, 0)
         if (memCount > 0) {
@@ -8208,6 +8231,8 @@ class MainActivity : ComponentActivity() {
             .setPositiveButton("Save") { _, _ ->
                 geminiEnabled = enabledRow.isChecked
                 geminiSearchEnabled = searchRow.isChecked
+                geminiBroadSearch = broadRow.isChecked
+                geminiNewsEnabled = newsRow.isChecked
                 geminiMoodEyes = moodRow.isChecked
                 geminiMemoryEnabled = memRow.isChecked
                 appTtsEnabled = ttsRow.isChecked
