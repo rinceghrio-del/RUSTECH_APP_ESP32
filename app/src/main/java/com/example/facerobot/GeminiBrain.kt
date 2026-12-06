@@ -397,6 +397,11 @@ class GeminiBrain(baseClient: OkHttpClient) {
                     result is Result.Fail && code == 400 && result.kind == FailKind.OTHER && bodyWithoutTools != null ->
                         attempt(apiKey, model, bodyWithoutTools, null, tries, usedFallbackModel, onResult)
 
+                    // Naubos ang quota (429) habang may Google Search - mas maliit ang quota ng search kaysa sa karaniwang sagot,
+                    // kaya subukan ulit nang walang search para masagot pa rin mula sa sariling kaalaman ni Rustech.
+                    result is Result.Fail && code == 429 && bodyWithoutTools != null ->
+                        attempt(apiKey, model, bodyWithoutTools, null, tries, usedFallbackModel, onResult)
+
                     // Pansamantalang sira ang server - isang retry lang.
                     result is Result.Fail && (code == 500 || code == 502 || code == 503 || code == 504) && tries < 1 -> {
                         sleepQuietly(600)
