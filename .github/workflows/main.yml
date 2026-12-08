@@ -1,24 +1,43 @@
-name: Build iOS IPA (unsigned)
+name: Build APK
+
 on:
-  workflow_dispatch:
   push:
     branches: [ main ]
+  workflow_dispatch:
+
 jobs:
-  build-ios:
-    runs-on: macos-latest
+  build:
+    runs-on: ubuntu-latest
+
     steps:
-      - uses: actions/checkout@v4
-      - uses: subosito/flutter-action@v2
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
         with:
-          channel: stable
-      - run: flutter pub get
-      - run: flutter build ios --release --no-codesign
-      - name: Package IPA
-        run: |
-          mkdir -p Payload
-          cp -r build/ios/iphoneos/Runner.app Payload/
-          zip -r app-unsigned.ipa Payload
-      - uses: actions/upload-artifact@v4
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
         with:
-          name: ios-ipa
-          path: app-unsigned.ipa
+          packages: 'platform-tools'
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v3
+
+      - name: Decode keystore
+        run: echo "${{ secrets.KEYSTORE_BASE64 }}" | base64 -d > $GITHUB_WORKSPACE/rustech-debug.keystore
+
+      - name: Build debug APK
+        run: gradle assembleDebug
+        env:
+          KEYSTORE_PATH: ${{ github.workspace }}/rustech-debug.keystore
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+
+      - name: Upload APK as downloadable artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: FaceRobot-debug-apk
+          path: app/build/outputs/apk/debug/app-debug.apk
