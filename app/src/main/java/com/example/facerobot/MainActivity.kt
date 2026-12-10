@@ -254,8 +254,25 @@ class MainActivity : ComponentActivity() {
     private var lastSendTime = 0L
     private val sendIntervalMs = 300L
 
+    // ---------- LOW-END MODE (para sa mahihinang phone gaya ng Realme C21Y / Unisoc T610) ----------
+    // Kapag ON: mas madalang ang YOLO, face recognition at hand tracking, at may frame limit (~10 FPS)
+    // ang face tracking para hindi ma-peg ang CPU / hindi uminit / hindi ma-kill dahil sa RAM.
+    // Default: kusang ON kung ang total RAM ng phone ay mas mababa sa ~5GB. Pwedeng baguhin sa Menu > Low-end Mode.
+    private val isLowMemPhone: Boolean by lazy {
+        try {
+            val am = getSystemService(ACTIVITY_SERVICE) as android.app.ActivityManager
+            val mi = android.app.ActivityManager.MemoryInfo()
+            am.getMemoryInfo(mi)
+            mi.totalMem < 5_000_000_000L
+        } catch (_: Throwable) { false }
+    }
+    private var lowEndMode: Boolean
+        get() = prefs.getBoolean("low_end_mode", isLowMemPhone)
+        set(value) { prefs.edit().putBoolean("low_end_mode", value).apply() }
+    private var lastFaceFrameTime = 0L
+
     private var lastYoloCheckTime = 0L
-    private val yoloIntervalMs = 400L
+    private val yoloIntervalMs: Long get() = if (lowEndMode) 800L else 400L
 
     private var consecutivePersonDetections = 0
     private val requiredConsecutiveDetections = 3
@@ -268,7 +285,7 @@ class MainActivity : ComponentActivity() {
     private val requiredConsecutivePetDetections = 3
 
     private var lastRecognitionTime = 0L
-    private val recognitionIntervalMs = 600L
+    private val recognitionIntervalMs: Long get() = if (lowEndMode) 1200L else 600L
 
     private var closeFaceWidthRatio: Float
         get() = prefs.getFloat("close_face_ratio", 0.40f)
@@ -2190,7 +2207,8 @@ class MainActivity : ComponentActivity() {
         addGroup("⚙️", tr("SISTEMA"), 0x337C9CFF) {
             listOf(
                 makeCard("📦", "Export / Import", tr("Settings backup")) { settingsBackupUi.show() },
-                makeCard("🗒️", "Voice Log", tr("Kasaysayan")) { showVoiceLogDialog() }
+                makeCard("🗒️", "Voice Log", tr("Kasaysayan")) { showVoiceLogDialog() },
+                makeCard("🐢", "Low-end Mode", if (lowEndMode) tr("Naka-on") else tr("Naka-off")) { showLowEndDialog() }
             )
         }
 
@@ -2789,6 +2807,14 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun processCameraFrame(imageProxy: ImageProxy) {
+        if (lowEndMode) {
+            val t = System.currentTimeMillis()
+            if (t - lastFaceFrameTime < 100L) {   // ~10 FPS max
+                imageProxy.close()
+                return
+            }
+            lastFaceFrameTime = t
+        }
         val mediaImage = imageProxy.image
         if (mediaImage == null) {
             imageProxy.close()
@@ -4444,7 +4470,7 @@ class MainActivity : ComponentActivity() {
     private fun processGameFrame(imageProxy: ImageProxy) {
         val tracker = handTracker
         val now = System.currentTimeMillis()
-        if (tracker == null || !tracker.ready || now - lastHandFrameTime < 40L) {
+        if (tracker == null || !tracker.ready || now - lastHandFrameTime < (if (lowEndMode) 80L else 40L)) {
             imageProxy.close()
             return
         }
@@ -5148,6 +5174,34 @@ class MainActivity : ComponentActivity() {
                 response.close()
             }
         })
+    }
+
+    private fun showLowEndDialog() {
+        val sw = Switch(this).apply {
+            text = tr("🐢  Low-end mode (para sa mahinang phone)")
+            isChecked = lowEndMode
+            setPadding(0, 16, 0, 16)
+        }
+        val note = TextView(this).apply {
+            text = tr("Kapag ON: face tracking ~10 FPS lang, YOLO (tao/alaga) at face recognition mas madalang, at mas magaan ang hand game tracking. Mas kaunti ang lag, init, at crash sa phone na 3-4GB RAM (hal. Realme C21Y). Medyo mas mabagal lang ang reaksyon ng robot sa mukha.\n\nTip: para makatipid ng RAM (~300MB+), gamitin ang Voice Engine na Android o Whisper imbes na Vosk (Menu > Voice Engine).")
+            textSize = 12f
+            setPadding(0, 0, 0, 16)
+        }
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(48, 16, 48, 16)
+            addView(sw)
+            addView(note)
+        }
+        ModernDialog()
+            .setTitle(tr("🐢 Low-end Mode"))
+            .setView(box)
+            .setPositiveButton(tr("I-save")) { _, _ ->
+                lowEndMode = sw.isChecked
+                statusText.text = if (lowEndMode) tr("🐢 Low-end mode: naka-on") else tr("🐢 Low-end mode: naka-off")
+            }
+            .setNegativeButton("Cancel", null)
+            .showImmersive()
     }
 
     private fun showPitDialog() {
