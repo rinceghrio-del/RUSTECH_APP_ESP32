@@ -912,6 +912,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        installCrashLogger()
         GeminiBrain.language = appLanguage
         migrateGeminiModelIfNeeded()
 
@@ -956,6 +957,44 @@ class MainActivity : ComponentActivity() {
         } else {
             statusText.text = tr("Naghahanap ng tao... (hinihintay permissions...)")
             ActivityCompat.requestPermissions(this, missingPermissions.toTypedArray(), 100)
+        }
+
+        // Kapag biglang nagsara ang app dati, ipakita ang dahilan (stack trace) para may clue.
+        window.decorView.post { showLastCrashIfAny() }
+    }
+
+    /** Itala ang crash sa prefs bago mamatay ang app; ipapakita sa susunod na bukas (showLastCrashIfAny). */
+    private fun installCrashLogger() {
+        val previous = Thread.getDefaultUncaughtExceptionHandler()
+        Thread.setDefaultUncaughtExceptionHandler { thread, error ->
+            try {
+                val sw = java.io.StringWriter()
+                error.printStackTrace(java.io.PrintWriter(sw))
+                prefs.edit().putString("last_crash", sw.toString().take(12000)).commit()
+            } catch (_: Throwable) {}
+            previous?.uncaughtException(thread, error)
+        }
+    }
+
+    private fun showLastCrashIfAny() {
+        val trace = prefs.getString("last_crash", null) ?: return
+        prefs.edit().remove("last_crash").apply()
+        try {
+            val lines = trace.lineSequence().take(25).joinToString("\n")
+            android.app.AlertDialog.Builder(this)
+                .setTitle(tr("💥 Last crash (para malaman ang dahilan)"))
+                .setMessage(lines)
+                .setPositiveButton(tr("Kopyahin lahat")) { _, _ ->
+                    try {
+                        val cm = getSystemService(CLIPBOARD_SERVICE) as? android.content.ClipboardManager
+                        cm?.setPrimaryClip(android.content.ClipData.newPlainText("crash", trace))
+                        Toast.makeText(this, tr("Nakopya ang crash log"), Toast.LENGTH_SHORT).show()
+                    } catch (_: Throwable) {}
+                }
+                .setNegativeButton(tr("Isara"), null)
+                .show()
+        } catch (_: Throwable) {
+            addVoiceLogEntry("💥 crash", trace.lineSequence().firstOrNull() ?: "")
         }
     }
 
@@ -4846,13 +4885,17 @@ class MainActivity : ComponentActivity() {
 
     /** Toast para makita agad kung ilang linya at alin ang napili (para sa mga test button). */
     private fun showPickedToast(prefix: String, picked: String, raw: String) {
-        val n = splitVariants(raw).size
-        Toast.makeText(
-            this,
-            if (n <= 1) tr("{0}: 1 linya lang • {1}", prefix, picked)
-            else tr("{0}: {1} linya • pinili: {2}", prefix, n, picked),
-            Toast.LENGTH_LONG
-        ).show()
+        try {
+            val n = splitVariants(raw).size
+            Toast.makeText(
+                this,
+                if (n <= 1) tr("{0}: 1 linya lang • {1}", prefix, picked)
+                else tr("{0}: {1} linya • pinili: {2}", prefix, n, picked),
+                Toast.LENGTH_LONG
+            ).show()
+        } catch (_: Throwable) {
+            // hindi kritikal - huwag hayaang mag-crash dahil lang sa Toast
+        }
     }
 
     private val sleepMoodRunnable = object : Runnable {
@@ -4892,9 +4935,15 @@ class MainActivity : ComponentActivity() {
         statusText.text = tr("😴 Natutulog... (sabihin ang wake word para gisingin)")
         addVoiceLogEntry(source, if (auto) "😴 natulog (walang ginagawa)" else "😴 sleep mode")
         val isTest = source == "test"
-        val line = pickVariant(sleepSayText, "sleep_say")
-        if (isTest) showPickedToast(tr("Sleep"), line, sleepSayText)
-        sleepSay(line, TrackList.pick(sleepTracksRaw), forceTts = isTest)
+        try {
+            val line = pickVariant(sleepSayText, "sleep_say")
+            if (isTest) showPickedToast(tr("Sleep"), line, sleepSayText)
+            sleepSay(line, TrackList.pick(sleepTracksRaw), forceTts = isTest)
+        } catch (t: Throwable) {
+            // Huwag hayaang mag-crash ang app dahil lang sa boses; itala na lang sa Voice Log.
+            addVoiceLogEntry("💥 sleep voice", t.toString())
+            try { if (!dfPlayerAllowed()) speak(sleepSayText, force = true) } catch (_: Throwable) {}
+        }
     }
 
     private fun wakeUpFromSleep(rawHeard: String, early: Boolean) {
@@ -4922,9 +4971,14 @@ class MainActivity : ComponentActivity() {
         statusText.text = tr("🔔 Gising na!")
         addVoiceLogEntry(rawHeard, if (early) "🔔 gising mula sa tulog (agad)" else "🔔 gising mula sa tulog")
         val isTest = rawHeard.equals("test", ignoreCase = true)
-        val wakeLine = pickVariant(sleepWakeText, "sleep_wake")
-        if (isTest) showPickedToast(tr("Gising"), wakeLine, sleepWakeText)
-        sleepSay(wakeLine, TrackList.pick(sleepWakeTracksRaw), forceTts = isTest)
+        try {
+            val wakeLine = pickVariant(sleepWakeText, "sleep_wake")
+            if (isTest) showPickedToast(tr("Gising"), wakeLine, sleepWakeText)
+            sleepSay(wakeLine, TrackList.pick(sleepWakeTracksRaw), forceTts = isTest)
+        } catch (t: Throwable) {
+            addVoiceLogEntry("💥 wake voice", t.toString())
+            try { if (!dfPlayerAllowed()) speak(sleepWakeText, force = true) } catch (_: Throwable) {}
+        }
         // Kakagising lang at walang nakikitang tao? Hanapin ang tumatawag (gaya ng wake word)
         if (personSearchBlockedReason() == null) startPersonSearch(rawHeard, flashSearchEyes = false)
     }
@@ -5046,21 +5100,29 @@ class MainActivity : ComponentActivity() {
             setPadding(0, top, 0, 0)
         }
         /** Maliit na bilang sa ilalim ng field: makikita agad kung tama ang pagkakahiwalay ng ||. */
-        fun counterFor(input: EditText) = TextView(this).apply {
-            textSize = 11f
-            setTextColor(0xFF6B7084.toInt())
-            setPadding(0, 4, 0, 0)
-            fun refresh() {
-                val n = splitVariants(input.text.toString()).size
-                text = if (n <= 1) tr("1 linya lang ang nasa-basa - gagamitin ito palagi.")
-                    else tr("{0} linya ang nasa-basa - random ang pipiliin.", n)
+        fun counterFor(input: EditText): View = try {
+            TextView(this).apply {
+                textSize = 11f
+                setTextColor(0xFF6B7084.toInt())
+                setPadding(0, 4, 0, 0)
+                fun refresh() {
+                    try {
+                        val n = splitVariants(input.text.toString()).size
+                        text = if (n <= 1) tr("1 linya lang ang nasa-basa - gagamitin ito palagi.")
+                            else tr("{0} linya ang nasa-basa - random ang pipiliin.", n)
+                    } catch (_: Throwable) {
+                        text = ""
+                    }
+                }
+                addTextChangedListener(object : android.text.TextWatcher {
+                    override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
+                    override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {}
+                    override fun afterTextChanged(s: android.text.Editable?) { refresh() }
+                })
+                refresh()
             }
-            addTextChangedListener(object : android.text.TextWatcher {
-                override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
-                override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {}
-                override fun afterTextChanged(s: android.text.Editable?) { refresh() }
-            })
-            refresh()
+        } catch (_: Throwable) {
+            TextView(this)
         }
         fun saveFields() {
             sleepPhrasesRaw = phrasesInput.text.toString()
