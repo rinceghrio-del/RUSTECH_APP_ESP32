@@ -5177,29 +5177,31 @@ class MainActivity : ComponentActivity() {
             setPadding(0, top, 0, 0)
         }
         /** Maliit na bilang sa ilalim ng field: makikita agad kung tama ang pagkakahiwalay ng ||. */
-        fun counterFor(input: EditText): View = try {
-            TextView(this).apply {
+        fun counterFor(input: EditText): View {
+            val counter = TextView(this).apply {
                 textSize = 11f
                 setTextColor(0xFF6B7084.toInt())
                 setPadding(0, 4, 0, 0)
-                fun refresh() {
-                    try {
-                        val n = splitVariants(input.text.toString()).size
-                        text = if (n <= 1) tr("1 linya lang ang nasa-basa - gagamitin ito palagi.")
-                            else tr("{0} linya ang nasa-basa - random ang pipiliin.", n)
-                    } catch (_: Throwable) {
-                        text = ""
-                    }
-                }
-                addTextChangedListener(object : android.text.TextWatcher {
-                    override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
-                    override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {}
-                    override fun afterTextChanged(s: android.text.Editable?) { refresh() }
-                })
-                refresh()
             }
-        } catch (_: Throwable) {
-            TextView(this)
+            fun refresh() {
+                val msg = try {
+                    val n = splitVariants(input.text?.toString().orEmpty()).size
+                    if (n <= 1) tr("1 linya lang ang nasa-basa - gagamitin ito palagi.")
+                    else tr("{0} linya ang nasa-basa - random ang pipiliin.", n)
+                } catch (_: Throwable) { "" }
+                // Huwag mag-set kung pareho lang (iwas sa walang-saysay na redraw)
+                if (counter.text?.toString() != msg) counter.text = msg
+            }
+            // FIX: sa EditText (input) dapat nakakabit ang listener, HINDI sa counter mismo.
+            // Dati nasa counter ito, kaya bawat "text = ..." sa refresh() ay tumatawag ulit sa
+            // afterTextChanged -> refresh() -> paulit-ulit nang walang katapusan (freeze / "not responding").
+            input.addTextChangedListener(object : android.text.TextWatcher {
+                override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
+                override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {}
+                override fun afterTextChanged(s: android.text.Editable?) { refresh() }
+            })
+            refresh()
+            return counter
         }
         fun saveFields() {
             sleepPhrasesRaw = phrasesInput.text.toString()
