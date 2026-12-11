@@ -5115,6 +5115,20 @@ class MainActivity : ComponentActivity() {
         get() = prefs.getString("pit_phrase", "Ay nako, mahuhulog pala ako dito!") ?: "Ay nako, mahuhulog pala ako dito!"
         set(value) { prefs.edit().putString("pit_phrase", value.trim().ifEmpty { "Ay nako, mahuhulog pala ako dito!" }).apply() }
 
+    private var lastPitPhrase = ""
+
+    /**
+     * Ang "Sasabihin" ay pwedeng higit sa isa, pinaghihiwalay ng "||" (kapareho ng greetings at
+     * sariling utos sa app). Random ang pipiliin, at hindi agad inuulit ang huling nasabi.
+     */
+    private fun pickPitPhrase(): String {
+        val lines = pitPhrase.split("||").map { it.trim() }.filter { it.isNotEmpty() }
+        if (lines.isEmpty()) return pitPhrase.trim()
+        if (lines.size == 1) return lines[0]
+        val pool = lines.filter { it != lastPitPhrase }.ifEmpty { lines }
+        return pool.random().also { lastPitPhrase = it }
+    }
+
     private val pitHandler = Handler(android.os.Looper.getMainLooper())
     @Volatile private var pitPollInFlight = false
     private var pitActiveLast = false
@@ -5195,7 +5209,7 @@ class MainActivity : ComponentActivity() {
             val pitTrackPicked = TrackList.pick(pitTracksRaw)
             if (pitTrackPicked > 0) sendTrackDirect(pitTrackPicked)
         } else {
-            speak(pitPhrase)
+            speak(pickPitPhrase())
         }
 
         // 4) Pagkatapos, balik sa pagtingin sa mukha
@@ -5263,9 +5277,12 @@ class MainActivity : ComponentActivity() {
             textSize = 12f
             setPadding(0, 0, 0, 16)
         }
-        val phraseLabel = TextView(this).apply { text = tr("Sasabihin (kapag TTS ng app ang boses):") }
+        val phraseLabel = TextView(this).apply {
+            text = tr("Sasabihin (kapag TTS ng app ang boses). Pwedeng higit sa isa - paghiwalayin ng  ||  (dalawang pipe) at random ang pipiliin:")
+        }
         val phraseInput = EditText(this).apply {
             inputType = InputType.TYPE_CLASS_TEXT
+            hint = tr("hal. Ay nako, may bangin! || Dahan-dahan, mahuhulog tayo!")
             setText(pitPhrase)
         }
         val trackLabel = TextView(this).apply {
