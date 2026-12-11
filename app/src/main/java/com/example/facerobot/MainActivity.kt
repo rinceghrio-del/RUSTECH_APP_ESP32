@@ -8418,10 +8418,13 @@ class MainActivity : ComponentActivity() {
         )
         val modelField = kit.field(
             "Model", GeminiBrain.DEFAULT_MODEL, geminiModel,
-            helper = tr("Kapag busy (503), naubos ang quota (429), o wala na ang model, kusang sasalo ang 3.5 Flash-Lite at 3.8 Flash — hindi mo na kailangang magpalit manually.")
+            helper = tr("Kapag busy (503), naubos ang quota (429), o wala na ang model, kusang sasalo ang 3.5 Flash-Lite, 3.8 Flash, at 2.5 Flash — hindi mo na kailangang magpalit manually.")
         )
         val modelChips = kit.chips(
-            listOf(GeminiBrain.DEFAULT_MODEL, "gemini-3.5-flash-lite", "gemini-3.6-flash", "gemini-3.8-flash")
+            listOf(
+                GeminiBrain.DEFAULT_MODEL, "gemini-3.5-flash-lite", "gemini-3.6-flash", "gemini-3.8-flash",
+                "gemini-2.5-flash", "gemini-2.5-flash-lite"
+            )
         ) { picked -> modelField.edit.setText(picked) }
         val limitField = kit.field(
             tr("Daily limit (tingnan sa AI Studio, hal. 500)"), "500", geminiDailyLimit.toString(), numeric = true

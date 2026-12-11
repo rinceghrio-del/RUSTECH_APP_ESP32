@@ -38,7 +38,7 @@ import java.util.concurrent.TimeUnit
  * - "Parang Google": kapag naka-ON ang broadSearch, hindi lang balita/presyo ang hinahanap sa internet kundi halos lahat ng
  *   tanong na katotohanan (sino/ano/saan/kailan/magkano...). Para sa Gemini 3, ang model mismo ang magpapasya kung mag-se-search.
  * - Mas matibay sa error: 1 retry sa 5xx/network, tapos kusang lumilipat sa susunod na model
- *   (3.1 Flash-Lite -> 3.5 Flash-Lite -> 3.8 Flash) kapag busy (503), naubos ang quota (429), o 404.
+ *   (3.1 Flash-Lite -> 3.5 Flash-Lite -> 3.8 Flash -> 2.5 Flash) kapag busy (503), naubos ang quota (429), o 404.
  * - Ang API key ay HINDI naka-hardcode - sa app menu itinatype (public ang repo mo, wag i-commit ang key).
  */
 class GeminiBrain(baseClient: OkHttpClient) {
@@ -49,13 +49,14 @@ class GeminiBrain(baseClient: OkHttpClient) {
 
         // Mabilis muna, saka mas matibay: kapag busy (503), naubos ang quota (429), o wala na (404)
         // ang isang model, kusang sasalo ang susunod dito. Hindi na kailangang i-restart o palitan
-        // ang setting sa app. Hanggang 3 model lang ang sinusubukan para hindi tumagal ang paghihintay.
+        // ang setting sa app. Kasama pa rin ang 2.5 Flash kasi ito ang gumagana kapag down ang 3.x.
         val SPEED_MODELS = listOf(
             "gemini-3.1-flash-lite",
             "gemini-3.5-flash-lite",
-            "gemini-3.8-flash"
+            "gemini-3.8-flash",
+            "gemini-2.5-flash"
         )
-        private const val MAX_MODELS_PER_REQUEST = 3
+        private const val MAX_MODELS_PER_REQUEST = 4
 
         // "fil" = Tagalog/Taglish (default), "en" = English. Itinatakda ng MainActivity ayon sa wika ng app.
         @Volatile var language: String = "fil"
@@ -371,7 +372,7 @@ class GeminiBrain(baseClient: OkHttpClient) {
             m.startsWith("gemini-3.8") -> JSONObject().put("thinkingLevel", "low")
             m.startsWith("gemini-3") && m.contains("pro") -> JSONObject().put("thinkingLevel", "low")
             m.startsWith("gemini-3") && m.contains("flash") -> JSONObject().put("thinkingLevel", "minimal")
-            m.startsWith("gemini-2.5-flash") -> JSONObject().put("thinkingBudget", 0)
+            m.startsWith("gemini-2.5-flash") && !m.contains("lite") -> JSONObject().put("thinkingBudget", 0)
             else -> null
         }
     }
@@ -423,7 +424,7 @@ class GeminiBrain(baseClient: OkHttpClient) {
         bodyWithoutTools: JSONObject?,
         onResult: (Result) -> Unit
     ) {
-        // [napiling model] + mabilis na sasalo (3.1-lite -> 3.5-lite -> 3.8-flash), hanggang 3 lang.
+        // [napiling model] + mabilis na sasalo (3.1-lite -> 3.5-lite -> 3.8-flash -> 2.5-flash), hanggang 4 lang.
         val chain = ArrayList<String>(MAX_MODELS_PER_REQUEST)
         chain.add(model)
         for (m in SPEED_MODELS) {
