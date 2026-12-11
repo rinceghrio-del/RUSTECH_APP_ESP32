@@ -6,6 +6,20 @@ package com.example.facerobot
  */
 object Translations {
     val en: Map<String, String> = mapOf(
+        "Low-end Mode" to "Low-end Mode",
+        "Para sa phone na 4GB RAM pababa" to "For phones with 4GB RAM or less",
+        "📱 Phone mo: {0} GB RAM (libre ngayon: {1} GB). Heap ng app: {2} MB." to "📱 Your phone: {0} GB RAM (free now: {1} GB). App heap: {2} MB.",
+        " Inirerekomenda: ON." to " Recommended: ON.",
+        " Inirerekomenda: OFF." to " Recommended: OFF.",
+        "⚡ Low-end mode" to "⚡ Low-end mode",
+        "Mas magaan sa CPU at RAM. Gumagana pa rin si Gemini gamit ang parehong API key." to "Lighter on CPU and RAM. Gemini still works with the same API key.",
+        "Kapag ON: 2 CPU threads lang ang AI models, mas madalang ang YOLO/face detection, 30 fps ang mata, hindi na nilo-load ang depth model ng Camera Nav hangga't hindi ginagamit, mas maliit na larawan kay Gemini, at mas madalang ang Kusang Paningin." to "When ON: AI models use only 2 CPU threads, YOLO/face detection runs less often, the eyes run at 30 fps, the Camera Nav depth model is not loaded until needed, smaller images are sent to Gemini, and Auto Vision runs less often.",
+        "Ang CPU threads ng AI models ay magbabago pagka-restart ng app." to "The AI models' CPU threads change after restarting the app.",
+        "💡 Tip: Vosk (offline) ang voice engine mo. Mas tipid sa RAM ang Android recognizer (Menu > Voice Engine)." to "💡 Tip: your voice engine is Vosk (offline). The Android recognizer uses less RAM (Menu > Voice Engine).",
+        "⚡ Low-end mode: naka-on" to "⚡ Low-end mode: on",
+        "⚡ Low-end mode: naka-off" to "⚡ Low-end mode: off",
+        "⚡ Low-end mode: naka-on (i-restart ang app para sa buong epekto)" to "⚡ Low-end mode: on (restart the app for the full effect)",
+        "⚡ Low-end mode: naka-off (i-restart ang app para sa buong epekto)" to "⚡ Low-end mode: off (restart the app for the full effect)",
         "walang nagawang audio" to "no audio could be produced",
         "🔎 Parang Google (hanapin sa internet ang halos lahat ng tanong)" to "🔎 Like Google (search the internet for almost any question)",
         "Kapag ON, hahanapin ni Rustech sa internet ang mga tanong na sino/ano/saan/kailan/magkano at iba pang katotohanan - hindi lang balita at presyo. Kailangang naka-ON ang Internet search sa itaas. Mas tumpak, pero mas mabagal ng ilang segundo at mas mabilis maubos ang free quota ng Gemini." to "When ON, Rustech searches the internet for who/what/where/when/how-much questions and other facts - not just news and prices. Needs Internet search above to be ON. More accurate, but a few seconds slower and it uses up the free Gemini quota faster.",
