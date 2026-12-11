@@ -5421,6 +5421,11 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    // Kapag sunod-sunod na network fail ang Kusang Paningin, humihinto muna ito nang palaki nang palaki
+    // (1, 2, 4... hanggang 10 minuto) para hindi nito okupahin si Gemini at hindi mapuno ng error ang Voice Log.
+    private var observeNetFails = 0
+    private var observeNetBackoffUntil = 0L
+
     private fun observeTick() {
         val now = System.currentTimeMillis()
         // Nag-hang ang paghihintay ng frame? Bitawan.
@@ -5440,6 +5445,7 @@ class MainActivity : ComponentActivity() {
         if (now - lastObserveCallTime < minObserveSec * 1000L) return
         if (now - lastGeminiRequestTime < geminiMinIntervalMs + 1000L) return
         if (now < geminiCooldownUntil) return
+        if (now < observeNetBackoffUntil) return                     // mahina ang net kanina - pahinga muna
         if (geminiUsedToday() >= (geminiDailyLimit * observeDailyBudgetFraction).toInt()) return
 
         observeInFlight = true
@@ -5486,6 +5492,7 @@ class MainActivity : ComponentActivity() {
                     geminiBusy = false
                     when (result) {
                         is GeminiBrain.Result.Ok -> {
+                            observeNetFails = 0
                             val text = result.reply.text.trim()
                             val t = System.currentTimeMillis()
                             val stillQuiet = !isSpeaking && !personSearchActive && !(wakeEnabled && t < awakeUntil)
@@ -5502,8 +5509,15 @@ class MainActivity : ComponentActivity() {
                             if (result.kind == GeminiBrain.FailKind.RATE_LIMIT) {
                                 geminiCooldownUntil = System.currentTimeMillis() + 60_000L
                             }
+                            var note = ""
+                            if (result.kind == GeminiBrain.FailKind.NETWORK) {
+                                observeNetFails++
+                                val waitMin = (1L shl (observeNetFails - 1).coerceAtMost(4)).coerceAtMost(10L)
+                                observeNetBackoffUntil = System.currentTimeMillis() + waitMin * 60_000L
+                                note = " • pahinga muna ng $waitMin min"
+                            }
                             // Tahimik lang - hindi ito dapat mag-ingay ng error
-                            addVoiceLogEntry("👁️ kusang komento", "failed [${result.kind}] ${result.detail}")
+                            addVoiceLogEntry("👁️ kusang komento", "failed [${result.kind}] ${result.detail}$note")
                         }
                     }
                 }
