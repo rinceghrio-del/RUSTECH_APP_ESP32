@@ -4804,7 +4804,7 @@ class MainActivity : ComponentActivity() {
         set(value) { prefs.edit().putString("sleep_wake_tracks", TrackList.normalize(value)).apply() }
 
     private fun sleepPhraseList(): List<String> =
-        sleepPhrasesRaw.lines().map { it.trim().lowercase() }.filter { it.isNotEmpty() }
+        splitVariants(sleepPhrasesRaw).map { it.trim().lowercase() }.filter { it.isNotEmpty() }
 
     private fun sleepMood(): RoboEyesView.Mood =
         RoboEyesView.Mood.fromKey("SLEEPY") ?: RoboEyesView.Mood.IDLE
@@ -4836,12 +4836,23 @@ class MainActivity : ComponentActivity() {
         })
     }
 
-    private fun sleepSay(text: String, track: Int) {
-        if (dfPlayerAllowed()) {
+    private fun sleepSay(text: String, track: Int, forceTts: Boolean = false) {
+        if (!forceTts && dfPlayerAllowed()) {
             if (track > 0) sendTrackDirect(track)
         } else {
-            speak(text)
+            speak(text, force = forceTts)
         }
+    }
+
+    /** Toast para makita agad kung ilang linya at alin ang napili (para sa mga test button). */
+    private fun showPickedToast(prefix: String, picked: String, raw: String) {
+        val n = splitVariants(raw).size
+        Toast.makeText(
+            this,
+            if (n <= 1) tr("{0}: 1 linya lang • {1}", prefix, picked)
+            else tr("{0}: {1} linya • pinili: {2}", prefix, n, picked),
+            Toast.LENGTH_LONG
+        ).show()
     }
 
     private val sleepMoodRunnable = object : Runnable {
@@ -4880,7 +4891,10 @@ class MainActivity : ComponentActivity() {
 
         statusText.text = tr("😴 Natutulog... (sabihin ang wake word para gisingin)")
         addVoiceLogEntry(source, if (auto) "😴 natulog (walang ginagawa)" else "😴 sleep mode")
-        sleepSay(sleepSayText, TrackList.pick(sleepTracksRaw))
+        val isTest = source == "test"
+        val line = pickVariant(sleepSayText, "sleep_say")
+        if (isTest) showPickedToast(tr("Sleep"), line, sleepSayText)
+        sleepSay(line, TrackList.pick(sleepTracksRaw), forceTts = isTest)
     }
 
     private fun wakeUpFromSleep(rawHeard: String, early: Boolean) {
@@ -4907,7 +4921,10 @@ class MainActivity : ComponentActivity() {
         flashWakeEyes()
         statusText.text = tr("🔔 Gising na!")
         addVoiceLogEntry(rawHeard, if (early) "🔔 gising mula sa tulog (agad)" else "🔔 gising mula sa tulog")
-        sleepSay(sleepWakeText, TrackList.pick(sleepWakeTracksRaw))
+        val isTest = rawHeard.equals("test", ignoreCase = true)
+        val wakeLine = pickVariant(sleepWakeText, "sleep_wake")
+        if (isTest) showPickedToast(tr("Gising"), wakeLine, sleepWakeText)
+        sleepSay(wakeLine, TrackList.pick(sleepWakeTracksRaw), forceTts = isTest)
         // Kakagising lang at walang nakikitang tao? Hanapin ang tumatawag (gaya ng wake word)
         if (personSearchBlockedReason() == null) startPersonSearch(rawHeard, flashSearchEyes = false)
     }
@@ -4996,10 +5013,12 @@ class MainActivity : ComponentActivity() {
         }
         val sayInput = EditText(this).apply {
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE
+            hint = tr("hal. Sige, matutulog muna ako. || Good night, pahinga muna ako!")
             setText(sleepSayText)
         }
         val wakeInput = EditText(this).apply {
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE
+            hint = tr("hal. Gising na po ako! || Andito na ako, ano 'yun?")
             setText(sleepWakeText)
         }
         val idleInput = EditText(this).apply {
@@ -5025,6 +5044,23 @@ class MainActivity : ComponentActivity() {
         fun label(text: String, top: Int = 16) = TextView(this).apply {
             this.text = text
             setPadding(0, top, 0, 0)
+        }
+        /** Maliit na bilang sa ilalim ng field: makikita agad kung tama ang pagkakahiwalay ng ||. */
+        fun counterFor(input: EditText) = TextView(this).apply {
+            textSize = 11f
+            setTextColor(0xFF6B7084.toInt())
+            setPadding(0, 4, 0, 0)
+            fun refresh() {
+                val n = splitVariants(input.text.toString()).size
+                text = if (n <= 1) tr("1 linya lang ang nasa-basa - gagamitin ito palagi.")
+                    else tr("{0} linya ang nasa-basa - random ang pipiliin.", n)
+            }
+            addTextChangedListener(object : android.text.TextWatcher {
+                override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
+                override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {}
+                override fun afterTextChanged(s: android.text.Editable?) { refresh() }
+            })
+            refresh()
         }
         fun saveFields() {
             sleepPhrasesRaw = phrasesInput.text.toString()
@@ -5062,12 +5098,14 @@ class MainActivity : ComponentActivity() {
             orientation = LinearLayout.VERTICAL
             setPadding(48, 16, 48, 16)
             addView(note)
-            addView(label(tr("Mga sasabihin para matulog (isang linya bawat isa):")))
+            addView(label(tr("Mga sasabihin para matulog (isang linya bawat isa, o paghiwalayin ng  || ):")))
             addView(phrasesInput)
-            addView(label(tr("Sasabihin bago matulog (TTS):")))
+            addView(label(tr("Sasabihin bago matulog (TTS). Pwedeng higit sa isa - paghiwalayin ng  ||  (random ang pipiliin):")))
             addView(sayInput)
-            addView(label(tr("Sasabihin paggising (TTS):")))
+            addView(counterFor(sayInput))
+            addView(label(tr("Sasabihin paggising (TTS). Pwedeng higit sa isa - paghiwalayin ng  ||  (random ang pipiliin):")))
             addView(wakeInput)
+            addView(counterFor(wakeInput))
             addView(label(tr("Matutulog nang kusa pagkalipas ng (minuto; 0 = hindi matutulog nang kusa):")))
             addView(idleInput)
             addView(forceSwitch)
@@ -5115,14 +5153,14 @@ class MainActivity : ComponentActivity() {
         get() = prefs.getString("pit_phrase", "Ay nako, mahuhulog pala ako dito!") ?: "Ay nako, mahuhulog pala ako dito!"
         set(value) { prefs.edit().putString("pit_phrase", value.trim().ifEmpty { "Ay nako, mahuhulog pala ako dito!" }).apply() }
 
-    private var lastPitPhrase = ""
+    /** Huling pinili kada setting para hindi agad inuulit ang parehong linya. */
+    private val lastVariantByKey = HashMap<String, String>()
 
     /**
-     * Hatiin ang "Sasabihin" sa maraming linya: "||" (dalawang pipe, kapareho ng mga utos)
-     * O bagong linya (Enter). Sinasalo rin ang isahang pipe, may espasyong "| |", at ang
-     * full-width na ｜ - para kahit ano sa mga iyon ang mailagay, tama pa rin ang hiwalay.
+     * Hatiin ang "Sasabihin" sa maraming bersyon: "||" (dalawang pipe, kapareho ng mga utos),
+     * isahang pipe, may espasyong "| |", full-width na ｜, o bagong linya (Enter).
      */
-    private fun splitPitPhrases(raw: String): List<String> =
+    private fun splitVariants(raw: String): List<String> =
         raw.replace('｜', '|')
             .split(Regex("\\s*\\|+\\s*|\\r?\\n"))
             .map { it.trim() }
@@ -5130,14 +5168,17 @@ class MainActivity : ComponentActivity() {
 
     /**
      * Random ang pipiliin sa mga linya, at hindi agad inuulit ang huling nasabi.
+     * Ginagamit ito ng pit sensor at ng Sleep Mode (bago matulog / paggising).
      */
-    private fun pickPitPhrase(): String {
-        val lines = splitPitPhrases(pitPhrase)
-        if (lines.isEmpty()) return pitPhrase.trim()
+    private fun pickVariant(raw: String, key: String): String {
+        val lines = splitVariants(raw)
+        if (lines.isEmpty()) return raw.trim()
         if (lines.size == 1) return lines[0]
-        val pool = lines.filter { it != lastPitPhrase }.ifEmpty { lines }
-        return pool.random().also { lastPitPhrase = it }
+        val pool = lines.filter { it != lastVariantByKey[key] }.ifEmpty { lines }
+        return pool.random().also { lastVariantByKey[key] = it }
     }
+
+    private fun pickPitPhrase(): String = pickVariant(pitPhrase, "pit")
 
     private val pitHandler = Handler(android.os.Looper.getMainLooper())
     @Volatile private var pitPollInFlight = false
@@ -5220,13 +5261,7 @@ class MainActivity : ComponentActivity() {
         val isTest = side.uppercase().contains("TEST")
         if (isTest) {
             val line = pickPitPhrase()
-            val n = splitPitPhrases(pitPhrase).size
-            Toast.makeText(
-                this,
-                if (n <= 1) tr("Pit: 1 linya lang • {0}", line)
-                else tr("Pit: {0} linya • pinili: {1}", n, line),
-                Toast.LENGTH_LONG
-            ).show()
+            showPickedToast(tr("Pit"), line, pitPhrase)
             speak(line, force = true)
         } else if (dfPlayerAllowed()) {
             val pitTrackPicked = TrackList.pick(pitTracksRaw)
@@ -5319,7 +5354,7 @@ class MainActivity : ComponentActivity() {
             setPadding(0, 4, 0, 0)
         }
         fun refreshPhraseCount() {
-            val n = splitPitPhrases(phraseInput.text.toString()).size
+            val n = splitVariants(phraseInput.text.toString()).size
             phraseCount.text = if (n <= 1) tr("1 linya lang ang nasa-basa - gagamitin ito palagi.")
                 else tr("{0} linya ang nasa-basa - random ang pipiliin bawat trigger.", n)
         }
