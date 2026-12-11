@@ -116,6 +116,10 @@ class RoboEyesView @JvmOverloads constructor(
     private var lookTargetY = 0f
 
     private var animator: ValueAnimator? = null
+
+    /** Pinakamataas na frame rate ng pag-drawing (60 = normal, 30 = Low-end mode). Ang galaw ay pareho pa rin ang bilis. */
+    @Volatile var maxFps: Int = 60
+    private var lastDrawAtMs = 0L
     private val random = Random(System.currentTimeMillis())
 
     private var nextBlinkAtMs = 0L
@@ -265,6 +269,12 @@ class RoboEyesView @JvmOverloads constructor(
         }
         extraAmount += (1f - extraAmount) * 0.14f
 
+        // Low-end: tuloy pa rin ang lohika bawat frame (pareho ang bilis ng kurap/galaw), pero mas madalang mag-drawing.
+        if (maxFps < 60) {
+            val minGap = 1000L / maxFps.coerceAtLeast(1) - 2L
+            if (now - lastDrawAtMs < minGap) return
+            lastDrawAtMs = now
+        }
         invalidate()
     }
 
