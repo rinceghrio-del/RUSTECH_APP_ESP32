@@ -2,6 +2,7 @@ package com.example.facerobot
 
 import okhttp3.Call
 import okhttp3.Callback
+import okhttp3.Dns
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -11,6 +12,11 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.IOException
 import java.io.InterruptedIOException
+import java.net.ConnectException
+import java.net.Inet4Address
+import java.net.InetAddress
+import java.net.SocketTimeoutException
+import java.net.UnknownHostException
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -180,12 +186,22 @@ class GeminiBrain(baseClient: OkHttpClient) {
         val allowNews: Boolean = true
     )
 
-    // Hiwalay na timeouts para hindi maghintay nang matagal ang robot kapag mahina ang net.
+    // IPv4 MUNA bago IPv6. Sa maraming local ISP/router sa PH, may IPv6 address ang phone pero hindi talaga
+    // gumagana ang IPv6 palabas. Hindi nagha-"happy eyeballs" ang OkHttp: susubukan muna nito ang IPv6 hanggang
+    // mag-connect timeout bago lumipat sa IPv4 - kaya ubos na ang oras bago pa makarating kay Gemini ("timeout").
+    private object Ipv4FirstDns : Dns {
+        override fun lookup(hostname: String): List<InetAddress> =
+            Dns.SYSTEM.lookup(hostname).sortedBy { if (it is Inet4Address) 0 else 1 }
+    }
+
+    // Hiwalay na timeouts. Mas mahaba nang kaunti ang read/call para sa may larawan o Google Search.
     private val client: OkHttpClient = baseClient.newBuilder()
-        .connectTimeout(8, TimeUnit.SECONDS)
-        .writeTimeout(10, TimeUnit.SECONDS)
-        .readTimeout(20, TimeUnit.SECONDS)
-        .callTimeout(25, TimeUnit.SECONDS)
+        .dns(Ipv4FirstDns)
+        .connectTimeout(6, TimeUnit.SECONDS)
+        .writeTimeout(15, TimeUnit.SECONDS)
+        .readTimeout(30, TimeUnit.SECONDS)
+        .callTimeout(35, TimeUnit.SECONDS)
+        .retryOnConnectionFailure(true)
         .build()
 
     private val news = NewsFeed(baseClient)
@@ -328,6 +344,25 @@ class GeminiBrain(baseClient: OkHttpClient) {
     // ---------------------------------------------------------------------------------------
     // TRANSPORT (may retry at fallback)
 
+    /**
+     * Pinakamabilis na "pag-iisip" para sa robot na nakikipag-usap (hindi kailangan ng malalim na reasoning):
+     *  - Gemini 3 Flash / Flash-Lite -> "minimal"
+     *  - Gemini 3 Pro                 -> "low" (hindi supported ang minimal)
+     *  - Gemini 2.5 Flash / Flash-Lite -> thinkingBudget 0
+     *  - iba (hal. image model, 2.5 Pro) -> wala, hayaan ang default
+     * Kapag tinanggihan ng API (400), tinatanggal ito at inuulit ang tawag (tingnan sa attempt()).
+     */
+    private fun thinkingConfigFor(model: String): JSONObject? {
+        val m = model.lowercase()
+        if (m.contains("image") || m.contains("tts") || m.contains("live")) return null
+        return when {
+            m.startsWith("gemini-3") && m.contains("pro") -> JSONObject().put("thinkingLevel", "low")
+            m.startsWith("gemini-3") && m.contains("flash") -> JSONObject().put("thinkingLevel", "minimal")
+            m.startsWith("gemini-2.5-flash") -> JSONObject().put("thinkingBudget", 0)
+            else -> null
+        }
+    }
+
     private fun cleanModelName(model: String): String =
         model.trim().removePrefix("models/").ifEmpty { DEFAULT_MODEL }
 
@@ -383,12 +418,18 @@ class GeminiBrain(baseClient: OkHttpClient) {
         bodyWithoutTools: JSONObject?,
         tries: Int,
         usedFallbackModel: Boolean,
-        onResult: (Result) -> Unit
+        onResult: (Result) -> Unit,
+        thinking: Boolean = true
     ) {
+        val startedAt = System.currentTimeMillis()
+        val think = if (thinking) thinkingConfigFor(model) else null
+        val payload = if (think == null) body else JSONObject(body.toString()).apply {
+            optJSONObject("generationConfig")?.put("thinkingConfig", think)
+        }
         val request = Request.Builder()
             .url("https://generativelanguage.googleapis.com/v1beta/models/$model:generateContent")
             .header("x-goog-api-key", apiKey.trim())
-            .post(body.toString().toRequestBody("application/json; charset=utf-8".toMediaType()))
+            .post(payload.toString().toRequestBody("application/json; charset=utf-8".toMediaType()))
             .build()
 
         client.newCall(request).enqueue(object : Callback {
@@ -396,33 +437,49 @@ class GeminiBrain(baseClient: OkHttpClient) {
                 // Timeout = huwag nang ulitin (maghihintay lang ulit ang robot). Ibang network blip = 1 retry.
                 if (tries < 1 && e !is InterruptedIOException) {
                     sleepQuietly(500)
-                    attempt(apiKey, model, body, bodyWithoutTools, tries + 1, usedFallbackModel, onResult)
+                    attempt(apiKey, model, body, bodyWithoutTools, tries + 1, usedFallbackModel, onResult, thinking)
                 } else {
-                    onResult(Result.Fail(FailKind.NETWORK, e.message ?: "network error"))
+                    val secs = String.format(Locale.US, "%.1f", (System.currentTimeMillis() - startedAt) / 1000.0)
+                    val why = when {
+                        e is UnknownHostException -> "walang internet / hindi ma-resolve ang Google (DNS)"
+                        e is ConnectException -> "hindi makakonekta sa Google (${e.message ?: "connect failed"})"
+                        e is SocketTimeoutException && (e.message ?: "").contains("connect", true) ->
+                            "timeout sa pagkonekta pagkalipas ng ${secs}s (mahina/sirang ruta ng internet)"
+                        e is InterruptedIOException ->
+                            "timeout: walang sagot si Gemini sa loob ng ${secs}s (mabagal ang internet o ang Gemini)"
+                        else -> e.message ?: "network error"
+                    }
+                    onResult(Result.Fail(FailKind.NETWORK, why))
                 }
             }
 
             override fun onResponse(call: Call, response: Response) {
                 var code = 0
+                var errText = ""
                 val result = response.use { r ->
                     code = r.code
                     val text = try { r.body?.string() ?: "" } catch (e: IOException) { "" }
+                    if (code != 200) errText = text
                     parseResponse(r.code, text)
                 }
                 when {
+                    // Hindi tinanggap ng model ang thinkingConfig - ulitin nang wala nito (hindi binibilang na retry).
+                    result is Result.Fail && code == 400 && think != null && errText.contains("thinking", ignoreCase = true) ->
+                        attempt(apiKey, model, body, bodyWithoutTools, tries, usedFallbackModel, onResult, thinking = false)
+
                     // Tinanggihan ng API ang tools/search (hal. lumang model) - ulitin nang wala nito.
                     result is Result.Fail && code == 400 && result.kind == FailKind.OTHER && bodyWithoutTools != null ->
-                        attempt(apiKey, model, bodyWithoutTools, null, tries, usedFallbackModel, onResult)
+                        attempt(apiKey, model, bodyWithoutTools, null, tries, usedFallbackModel, onResult, thinking)
 
                     // Naubos ang quota (429) habang may Google Search - mas maliit ang quota ng search kaysa sa karaniwang sagot,
                     // kaya subukan ulit nang walang search para masagot pa rin mula sa sariling kaalaman ni Rustech.
                     result is Result.Fail && code == 429 && bodyWithoutTools != null ->
-                        attempt(apiKey, model, bodyWithoutTools, null, tries, usedFallbackModel, onResult)
+                        attempt(apiKey, model, bodyWithoutTools, null, tries, usedFallbackModel, onResult, thinking)
 
                     // Pansamantalang sira ang server - isang retry lang.
                     result is Result.Fail && (code == 500 || code == 502 || code == 503 || code == 504) && tries < 1 -> {
                         sleepQuietly(600)
-                        attempt(apiKey, model, body, bodyWithoutTools, tries + 1, usedFallbackModel, onResult)
+                        attempt(apiKey, model, body, bodyWithoutTools, tries + 1, usedFallbackModel, onResult, thinking)
                     }
 
                     // Wala na ang model name (nag-shutdown/napalitan) - subukan ang default.
