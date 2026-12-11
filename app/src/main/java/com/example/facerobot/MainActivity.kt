@@ -5118,12 +5118,13 @@ class MainActivity : ComponentActivity() {
     private var lastPitPhrase = ""
 
     /**
-     * Hatiin ang "Sasabihin" sa maraming linya: "||" (dalawang pipe) O bagong linya (Enter).
-     * Sinasama rin ang full-width na ｜ kung sakaling iyon ang nailagay ng keyboard.
+     * Hatiin ang "Sasabihin" sa maraming linya: "||" (dalawang pipe, kapareho ng mga utos)
+     * O bagong linya (Enter). Sinasalo rin ang isahang pipe, may espasyong "| |", at ang
+     * full-width na ｜ - para kahit ano sa mga iyon ang mailagay, tama pa rin ang hiwalay.
      */
     private fun splitPitPhrases(raw: String): List<String> =
         raw.replace('｜', '|')
-            .split(Regex("\\|\\||\\r?\\n"))
+            .split(Regex("\\s*\\|+\\s*|\\r?\\n"))
             .map { it.trim() }
             .filter { it.isNotEmpty() }
 
@@ -5214,7 +5215,20 @@ class MainActivity : ComponentActivity() {
 
         // 3) Boses: DFPlayer track LANG kapag OFF ang Gemini at OFF ang app TTS; kung hindi, TTS ng app
         //    (tahimik kung OFF din ang TTS) - para hindi magsabay ang phone at DFPlayer.
-        if (dfPlayerAllowed()) {
+        //    Sa "Subukan ang reaksyon" (side = TEST), laging TTS ng app ang gagamitin at hindi
+        //    nadadaanan ang ON/OFF switch, para may marinig agad kahit ano ang setting.
+        val isTest = side.uppercase().contains("TEST")
+        if (isTest) {
+            val line = pickPitPhrase()
+            val n = splitPitPhrases(pitPhrase).size
+            Toast.makeText(
+                this,
+                if (n <= 1) tr("Pit: 1 linya lang • {0}", line)
+                else tr("Pit: {0} linya • pinili: {1}", n, line),
+                Toast.LENGTH_LONG
+            ).show()
+            speak(line, force = true)
+        } else if (dfPlayerAllowed()) {
             val pitTrackPicked = TrackList.pick(pitTracksRaw)
             if (pitTrackPicked > 0) sendTrackDirect(pitTrackPicked)
         } else {
@@ -5287,7 +5301,7 @@ class MainActivity : ComponentActivity() {
             setPadding(0, 0, 0, 16)
         }
         val phraseLabel = TextView(this).apply {
-            text = tr("Sasabihin (kapag TTS ng app ang boses). Pwedeng higit sa isa - paghiwalayin ng  ||  (dalawang pipe) O ilagay bawat linya sa sariling linya (Enter). Random ang pipiliin:")
+            text = tr("Sasabihin (kapag TTS ng app ang boses). Pwedeng higit sa isa - paghiwalayin ng  ||  (dalawang pipe, kapareho ng sa mga utos). Puwede rin ang Enter. Random ang pipiliin:")
         }
         val phraseInput = EditText(this).apply {
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE
@@ -5295,7 +5309,7 @@ class MainActivity : ComponentActivity() {
             minLines = 2
             maxLines = 5
             gravity = android.view.Gravity.TOP or android.view.Gravity.START
-            hint = tr("hal. Ay nako, may bangin!\nDahan-dahan, mahuhulog tayo!")
+            hint = tr("hal. Ay nako, may bangin! || Dahan-dahan, mahuhulog tayo!")
             setText(pitPhrase)
         }
         // Live na bilang para agad makita kung tama ang pagkakahiwalay ng mga linya.
@@ -6863,8 +6877,12 @@ class MainActivity : ComponentActivity() {
         return out.flatMap { if (it.length > 3500) it.chunked(3500) else listOf(it) }
     }
 
-    private fun speak(phrase: String) {
-        if (!appTtsEnabled) return
+    /**
+     * @param force = true kapag preview/testing (hal. "Subukan ang reaksyon" sa Pit Sensor) -
+     *                nagsasalita kahit naka-OFF ang App TTS, para may marinig agad sa test.
+     */
+    private fun speak(phrase: String, force: Boolean = false) {
+        if (!force && !appTtsEnabled) return
         val clean = applyPronunciations(cleanForSpeech(phrase))
         if (clean.isEmpty()) return
 
