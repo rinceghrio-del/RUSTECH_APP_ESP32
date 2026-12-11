@@ -961,6 +961,42 @@ class MainActivity : ComponentActivity() {
 
         // Kapag biglang nagsara ang app dati, ipakita ang dahilan (stack trace) para may clue.
         window.decorView.post { showLastCrashIfAny() }
+        startMainThreadWatchdog()
+    }
+
+    // ======================= STALL / ANR DIAGNOSTICS =======================
+    // Kung tumigil ang main thread (ANR), kunin ang stack nito at i-save para makita sa susunod na bukas.
+    @Volatile private var watchdogStopped = false
+    private var watchdogStarted = false
+
+    /** Marka ng huling hakbang (hal. sa Sleep dialog) - nakikita sa stall report. */
+    private fun markStep(name: String) {
+        try { prefs.edit().putString("last_step", name).apply() } catch (_: Throwable) {}
+    }
+
+    private fun startMainThreadWatchdog() {
+        if (watchdogStarted) return
+        watchdogStarted = true
+        Thread({
+            val mainThread = android.os.Looper.getMainLooper().thread
+            val probe = android.os.Handler(android.os.Looper.getMainLooper())
+            while (!watchdogStopped && !shuttingDown) {
+                try { Thread.sleep(1500) } catch (_: InterruptedException) { break }
+                val latch = java.util.concurrent.CountDownLatch(1)
+                val posted = probe.post { latch.countDown() }
+                if (!posted) continue
+                val responded = try { latch.await(4, java.util.concurrent.TimeUnit.SECONDS) } catch (_: InterruptedException) { true }
+                if (!responded) {
+                    val sb = StringBuilder()
+                    sb.append("Main thread stuck >4s\n")
+                    sb.append("step: ").append(try { prefs.getString("last_step", "-") } catch (_: Throwable) { "-" }).append('\n')
+                    for (el in mainThread.stackTrace.take(40)) sb.append("  at ").append(el).append('\n')
+                    try { prefs.edit().putString("last_stall", sb.toString().take(12000)).commit() } catch (_: Throwable) {}
+                    // isang beses lang kada pagka-stuck; bigyan ng panahon bago mag-probe ulit
+                    try { Thread.sleep(10000) } catch (_: InterruptedException) { break }
+                }
+            }
+        }, "main-thread-watchdog").apply { isDaemon = true; start() }
     }
 
     /** Itala ang crash sa prefs bago mamatay ang app; ipapakita sa susunod na bukas (showLastCrashIfAny). */
@@ -1011,24 +1047,30 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun showLastCrashIfAny() {
-        val trace = prefs.getString("last_crash", null) ?: return
-        prefs.edit().remove("last_crash").apply()
+        val crash = try { prefs.getString("last_crash", null) } catch (_: Throwable) { null }
+        val stall = try { prefs.getString("last_stall", null) } catch (_: Throwable) { null }
+        if (crash.isNullOrBlank() && stall.isNullOrBlank()) return
+        prefs.edit().remove("last_crash").remove("last_stall").apply()
+        val trace = buildString {
+            if (!crash.isNullOrBlank()) append("=== CRASH ===\n").append(crash).append("\n\n")
+            if (!stall.isNullOrBlank()) append("=== STUCK / ANR ===\n").append(stall)
+        }
         try {
             val body = TextView(this).apply {
-                text = trace.lineSequence().take(80).joinToString("\n")
+                text = trace.lineSequence().take(90).joinToString("\n")
                 textSize = 10f
                 typeface = android.graphics.Typeface.MONOSPACE
                 setTextIsSelectable(true)
             }
             ModernDialog()
-                .setTitle(tr("💥 Last crash"))
-                .setMessage(tr("Ito ang dahilan kung bakit nagsara ang app. Pindutin ang \"Kopyahin lahat\" at ipadala ito."))
+                .setTitle(tr("💥 Error report"))
+                .setMessage(tr("Ito ang huling nangyari bago nagsara o nag-hang ang app. Pindutin ang \"Kopyahin lahat\" at ipadala ito."))
                 .setView(body)
                 .setPositiveButton(tr("Kopyahin lahat")) { _, _ -> copyCrashToClipboard(trace) }
                 .setNegativeButton(tr("Isara"), null)
                 .showImmersive()
         } catch (_: Throwable) {
-            addVoiceLogEntry("💥 crash", trace.lineSequence().firstOrNull() ?: "")
+            addVoiceLogEntry("💥 report", trace.lineSequence().firstOrNull() ?: "")
         }
     }
 
@@ -1975,9 +2017,14 @@ class MainActivity : ComponentActivity() {
 
             // Keyboard: iangat ang panel para hindi matakpan ang mga input
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                var lastImeBottom = -1
                 ViewCompat.setOnApplyWindowInsetsListener(root) { v, insets ->
                     val ime = insets.getInsets(WindowInsetsCompat.Type.ime()).bottom
-                    v.setPadding(basePad, basePad, basePad, basePad + ime)
+                    // I-set lang kapag nagbago - iwas sa paulit-ulit na layout/insets loop (posibleng pag-hang)
+                    if (ime != lastImeBottom) {
+                        lastImeBottom = ime
+                        v.setPadding(basePad, basePad, basePad, basePad + ime)
+                    }
                     insets
                 }
             } else {
@@ -1985,6 +2032,7 @@ class MainActivity : ComponentActivity() {
             }
 
             dialog.setContentView(root)
+            markStep("dialog: content ready")
             dialog.window?.apply {
                 setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
                 setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
@@ -1999,9 +2047,11 @@ class MainActivity : ComponentActivity() {
             }
             activeModernDialog = dialog
             dialog.show()
+            markStep("dialog: shown")
             applyImmersive(dialog.window)
             dialog.window?.clearFlags(WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE)
             ViewCompat.requestApplyInsets(root)
+            markStep("dialog: interactive")
 
             // ----- Animation -----
             root.alpha = 0f
@@ -5128,6 +5178,7 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun showSleepDialog() {
+        markStep("sleep: click")
         try {
             showSleepDialogInner()
         } catch (t: Throwable) {
@@ -5171,6 +5222,7 @@ class MainActivity : ComponentActivity() {
             hint = tr("hal. 12 o 12,13,14 (random)")
             setText(sleepWakeTracksRaw)
         }
+        markStep("sleep: fields ready")
 
         fun label(text: String, top: Int = 16) = TextView(this).apply {
             this.text = text
@@ -5262,6 +5314,7 @@ class MainActivity : ComponentActivity() {
             addView(testRow)
         }
 
+        markStep("sleep: building dialog")
         ModernDialog()
             .setTitle(tr("😴 Sleep Mode"))
             .setView(box)
@@ -5271,6 +5324,7 @@ class MainActivity : ComponentActivity() {
             }
             .setNegativeButton("Cancel", null)
             .showImmersive()
+        markStep("sleep: shown")
     }
 
     // ======================= PIT SENSOR (IR_SENSOR_LEFT=19, IR_SENSOR_RIGHT=16 sa ESP32) =======================
@@ -9756,6 +9810,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onDestroy() {
         shuttingDown = true
+        watchdogStopped = true
         stopCloudListening()
         super.onDestroy()
         if (displayListenerRegistered) {
