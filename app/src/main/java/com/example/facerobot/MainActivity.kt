@@ -130,7 +130,9 @@ class MainActivity : ComponentActivity() {
     private val photoTriggerPhrases = listOf(
         "kuha ng litrato", "kunan mo ako", "kunan mo ako ng litrato",
         "kunan mo ako ng picture", "kuha ng picture", "magpicture",
-        "take a picture", "take picture", "picture mo ako", "kunan ng picture"
+        "take a picture", "take picture", "picture mo ako", "kunan ng picture",
+        "kuhaan mo ako", "kuhanan mo ako", "kuhaan ng litrato", "kuhanan ng litrato", "picturan mo ako",
+        "take a photo", "take my picture", "take my photo"
     )
 
     // ---------- PANINGIN NI GEMINI (vision) ----------
@@ -306,6 +308,7 @@ class MainActivity : ComponentActivity() {
     private val resumeMicRunnable = Runnable {
         isSpeaking = false
         setMicPaused(false)
+        ttsHandler.post { flushAfterSpeech() }   // mga utos na naghihintay matapos magsalita (hal. music sa DFPlayer)
         // Nagsalita ang robot habang gising (may wake window): bigyan ng follow-up window pagkatapos
         // magsalita, para hindi mag-expire habang humahaba ang sagot ni Rustech
         if (extendWakeOnResume) {
@@ -758,7 +761,7 @@ class MainActivity : ComponentActivity() {
         val people = try { faceStore.allNames() } catch (_: Throwable) { emptyList() }
         return GeminiBrain.Situation(
             recognizedName = currentRecognizedName,
-            customCommands = commandStore.all(),
+            customCommands = geminiCommandList().also { geminiCommandSnapshot = it },
             extra = parts.joinToString("; "),
             knownPeople = people,
             memory = memory,
@@ -955,12 +958,55 @@ class MainActivity : ComponentActivity() {
      * bago ipadala ang movement/ibang commands, sa halip na basta mag-antay ng fixed delay.
      * Mas maaasahan ito kapag "busy" pa ang ESP32 sa pag-uusap sa DFPlayer module.
      */
-    private fun executeEsp32Actions(actionField: String) {
+    // ======================= MGA GAGAWIN PAGKATAPOS MAGSALITA =======================
+    // Hal. "play music": sasabihin muna ng robot ang sagot ("sige, patutugtugin ko na!"), TAPOS saka tutugtog ang
+    // DFPlayer - para hindi magsabay ang boses ng phone at ang music. May safety timeout kung sakaling hindi matapos.
+    private val afterSpeechQueue = ArrayList<() -> Unit>()
+    private val afterSpeechTimeout = Runnable { flushAfterSpeech() }
+
+    private fun runAfterSpeech(block: () -> Unit) {
+        if (!isSpeaking) { block(); return }
+        afterSpeechQueue.add(block)
+        ttsHandler.removeCallbacks(afterSpeechTimeout)
+        ttsHandler.postDelayed(afterSpeechTimeout, 45_000L)
+    }
+
+    private fun flushAfterSpeech() {
+        ttsHandler.removeCallbacks(afterSpeechTimeout)
+        if (afterSpeechQueue.isEmpty()) return
+        val pending = afterSpeechQueue.toList()
+        afterSpeechQueue.clear()
+        pending.forEach { try { it() } catch (e: Throwable) { e.printStackTrace() } }
+    }
+
+    private fun clearAfterSpeech() {
+        afterSpeechQueue.clear()
+        ttsHandler.removeCallbacks(afterSpeechTimeout)
+    }
+
+    /**
+     * userCommand = true kapag HAYAGANG inutos ni idol (custom command na tumugma, o pinili ni Gemini bilang CMD:n).
+     * Sa ganoong kaso, TUTUGTOG ang DFPlayer kahit naka-ON ang Gemini/TTS (hal. music) - pero pagkatapos lang
+     * magsalita ng robot, para walang sabayan.
+     */
+    private fun executeEsp32Actions(actionField: String, userCommand: Boolean = false) {
+        if (userCommand && isSpeaking) {
+            val hasDf = actionField.split("||").any { dfPlayerPlayRegex.containsMatchIn(it) || isDfPlayerRawCommand(it) }
+            if (hasDf) {
+                runAfterSpeech { doExecuteEsp32Actions(actionField, true) }
+                return
+            }
+        }
+        doExecuteEsp32Actions(actionField, userCommand)
+    }
+
+    private fun doExecuteEsp32Actions(actionField: String, userCommand: Boolean) {
         val parts = actionField.split("||").map { it.trim() }.filter { it.isNotEmpty() }
         // Kapag ang TTS ng phone ang boses (naka-ON ang TTS switch), PATAY ang DFPlayer output ng
         // utos - para hindi sabay magsalita ang phone at ang robot. Tuloy pa rin ang movement/HOME.
-        val ttsIsVoice = appTtsEnabled
-        val dfTracks = if (!dfPlayerAllowed()) emptyList()
+        // EXCEPTION: hayagang utos ni idol (userCommand) - tutugtog pa rin (pagkatapos magsalita, tingnan sa itaas).
+        val ttsIsVoice = appTtsEnabled && !userCommand
+        val dfTracks = if (!dfPlayerAllowed() && !userCommand) emptyList()
             else parts.mapNotNull { dfPlayerPlayRegex.find(it)?.groupValues?.get(1)?.let { list -> TrackList.pick(list) }?.takeIf { n -> n > 0 } }
         val otherParts = parts
             .filterNot { dfPlayerPlayRegex.containsMatchIn(it) }
@@ -2982,12 +3028,33 @@ class MainActivity : ComponentActivity() {
         return true
     }
 
+    // ======================= WALANG SINGIT NA BATI =======================
+    // Ang bati ay HINDI papasok habang nagsasalita/nag-iisip si Rustech (Gemini, TTS, ElevenLabs, DFPlayer),
+    // at hindi rin babati habang may usapan pa - kakausap mo lang sa kanya, hindi na kailangan ng "Kumusta!".
+    @Volatile private var lastUserTalkTime = 0L
+    private val greetQuietAfterTalkMs = 20_000L
+
+    private fun robotBusyTalking(): Boolean =
+        isSpeaking || elevenLabsBusy || geminiBusy || (tts?.isSpeaking == true) || dfSpeakingNow() ||
+            queuedGeminiCandidates != null || pendingVisionCapture != null || pendingPhotoCapture ||
+            afterSpeechQueue.isNotEmpty()
+
+    private fun inConversation(): Boolean {
+        val now = System.currentTimeMillis()
+        return now - lastRobotReplyTime < greetQuietAfterTalkMs || now - lastUserTalkTime < greetQuietAfterTalkMs
+    }
+
     private fun greetIfNeeded(name: String) {
         if (robotSleeping) return
-        if (dfSpeakingNow()) return   // may sinasabi pa ang DFPlayer - hintayin munang matapos bago bumati (hindi inuubos ang cooldown)
+        if (robotBusyTalking()) return   // may nagsasalita/nag-iisip - hintayin munang matapos (hindi inuubos ang cooldown)
         val now = System.currentTimeMillis()
         val alreadyGreetedRecently = name == lastGreetedName && now - lastGreetedTime < greetingCooldownMs
         if (alreadyGreetedRecently) return
+        if (inConversation()) {          // nag-uusap pa kayo - ituring nang nabati, tahimik lang
+            lastGreetedName = name
+            lastGreetedTime = now
+            return
+        }
 
         lastGreetedName = name
         lastGreetedTime = now
@@ -3013,10 +3080,11 @@ class MainActivity : ComponentActivity() {
 
     private fun greetUnknownIfNeeded() {
         if (robotSleeping) return
-        if (dfSpeakingNow()) return   // may sinasabi pa ang DFPlayer - hintayin munang matapos bago bumati (hindi inuubos ang cooldown)
+        if (robotBusyTalking()) return   // may nagsasalita/nag-iisip - hintayin munang matapos (hindi inuubos ang cooldown)
         val now = System.currentTimeMillis()
         if (now - lastUnknownGreetTime < greetingCooldownMs) return
         lastUnknownGreetTime = now
+        if (inConversation()) return     // nag-uusap pa - tahimik lang
 
         flashGreetingEyes(greetUnknownKey)
         if (speakCustomGreeting(greetUnknownKey, "")) return
@@ -3037,10 +3105,11 @@ class MainActivity : ComponentActivity() {
 
     private fun greetPetIfNeeded(label: String) {
         if (robotSleeping) return
-        if (dfSpeakingNow()) return   // may sinasabi pa ang DFPlayer - hintayin munang matapos bago bumati (hindi inuubos ang cooldown)
+        if (robotBusyTalking()) return   // may nagsasalita/nag-iisip - hintayin munang matapos (hindi inuubos ang cooldown)
         val now = System.currentTimeMillis()
         if (now - lastPetGreetTime < petGreetingCooldownMs) return
         lastPetGreetTime = now
+        if (inConversation()) return     // nag-uusap pa - tahimik lang
 
         flashGreetingEyes(label)
         if (speakCustomGreeting(label, label)) return
@@ -4154,6 +4223,7 @@ class MainActivity : ComponentActivity() {
         if (stopTrack > 0) markDfSpeaking(stopTrack)
         cancelPersonSearch()
         queuedGeminiCandidates = null
+        clearAfterSpeech()   // huwag nang ituloy ang naghihintay na music/kilos
         flashCommandEyes()
         speak(tr("Hihinto na po!"))
         return "FORCE_STOP"
@@ -4692,6 +4762,7 @@ class MainActivity : ComponentActivity() {
     /** TUNAY na interaction (utos na tinanggap, wake word, hinto, hawak sa screen) = umpisa ulit ng bilang ng sleep timer. */
     private fun noteInteraction(reason: String = "") {
         sleepAwakeSince = System.currentTimeMillis()
+        if (reason != "hawak sa screen") lastUserTalkTime = sleepAwakeSince
         if (reason.isNotEmpty() && !robotSleeping && sleepIdleMinutes > 0) {
             addVoiceLogEntry("⏱ sleep timer", "reset: $reason")   // para makita sa Voice Log kung ano ang nag-reset
         }
@@ -5909,7 +5980,7 @@ class MainActivity : ComponentActivity() {
         if (exact != null) {
             flashCommandEyes(exact)
             speak(exact.randomReply())
-            if (exact.action.isNotBlank()) executeEsp32Actions(exact.action)
+            if (exact.action.isNotBlank()) executeEsp32Actions(exact.action, userCommand = true)
             noteInteraction("custom command")
             addVoiceLogEntry(heardText, "custom: \"${exact.trigger}\"")
             return
@@ -5985,6 +6056,7 @@ class MainActivity : ComponentActivity() {
 
     private fun askGemini(candidates: List<String>) {
         val heardText = candidates.first()
+        lastUserTalkTime = System.currentTimeMillis()
         geminiBusy = true
         lastGeminiRequestTime = System.currentTimeMillis()
         bumpGeminiCount()
@@ -6092,9 +6164,16 @@ class MainActivity : ComponentActivity() {
         geminiBusy = true
         lastGeminiRequestTime = now
         bumpGeminiCount()
+        val askedAt = now
         geminiBrain.sayLine(geminiApiKey, geminiModel, situationCue) { result ->
             runOnUi {
                 geminiBusy = false
+                // Habang ginagawa ang linya, may nagsalita na o kinausap na si Rustech? Huwag nang isingit.
+                if (isSpeaking || elevenLabsBusy || geminiBusy || queuedGeminiCandidates != null ||
+                    lastUserTalkTime > askedAt || lastRobotReplyTime > askedAt) {
+                    addVoiceLogEntry("💬 linya", "hindi na isiningit (may usapan)")
+                    return@runOnUi
+                }
                 when (result) {
                     is GeminiBrain.Result.Ok -> {
                         val text = result.reply.text.trim()
@@ -6106,6 +6185,27 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    // Ang listahan ng Mga Utos na ipinakita kay Gemini (naka-numero). Ang "CMD:3" ay tumutukoy sa ika-3 dito.
+    // Nauuna ang may kilos (action), para kasya sa prompt ang mahahalaga.
+    @Volatile private var geminiCommandSnapshot: List<CommandStore.VoiceCommand> = emptyList()
+
+    private fun geminiCommandList(): List<CommandStore.VoiceCommand> =
+        commandStore.all().sortedByDescending { it.action.isNotBlank() }
+
+    /** Mga built-in na kakayahan ng app na pinili ni Gemini (TAKE_PHOTO, LOOK, SLEEP, atbp.). */
+    private fun runGeminiAppAction(action: String, heardText: String) {
+        val navBusy = navActive || navCalibrating || navTestMode
+        when (action) {
+            "TAKE_PHOTO" -> takePictureWithTransition()
+            "SHOW_CAMERA" -> { showRoboEyes = false; applyDisplayMode() }
+            "SHOW_EYES" -> { showRoboEyes = true; applyDisplayMode() }
+            "LOOK" -> rootLayout.postDelayed({ if (!geminiBusy && !shuttingDown) askGeminiVision(heardText) }, 300)
+            "SLEEP" -> if (!navBusy) runAfterSpeech { enterSleepMode("gemini") }
+            "PLAY_GAME" -> if (!navBusy) runAfterSpeech { enterGameMode("gemini") }
+            "PLAY_CHESS" -> if (!navBusy) runAfterSpeech { enterGameMode("gemini", GameKind.CHESS) }
+        }
+    }
+
     private fun onGeminiReply(heardText: String, reply: GeminiBrain.Reply, allowAction: Boolean = true) {
         roboEyesView.clearFlash() // tapos na mag-isip
         val text = reply.text.trim()
@@ -6113,6 +6213,8 @@ class MainActivity : ComponentActivity() {
         // ni Gemini - puro impormasyon lang dapat ang sagot dito, hindi galaw/STOP papunta sa
         // ESP32 (na may sariling voice announcement ang ESP32 firmware kapag natanggap ang STOP).
         val action = if (allowAction) reply.action.uppercase() else "NONE"
+        // TAKE_PHOTO at LOOK ay may sariling boses (transition cue / sagot ng vision) - huwag nang dobleng magsalita.
+        val ownVoice = allowAction && (action == "TAKE_PHOTO" || action == "LOOK")
 
         if (text.isEmpty() && action == "NONE") {
             statusText.text = tr("[MIC] (hindi para sa akin) {0}", heardText)
@@ -6129,12 +6231,21 @@ class MainActivity : ComponentActivity() {
         if (text.isNotEmpty()) {
             lastRobotReplyTime = System.currentTimeMillis()
             if (allowAction) applyGeminiMood(reply, text)
-            speak(text)
+            if (!ownVoice) speak(text)
             // Ang sagot sa vision ("ano nakikita mo") ay hiwalay na call - isulat din sa history para
             // makapag-follow-up ka ("ano pa?", "anong kulay niya?").
             if (!allowAction) geminiBrain.noteExchange("[tumingin ka sa camera] $heardText", text)
         }
         if (allowAction && action == "FIND_PERSON") startPersonSearch(heardText)
+        if (allowAction && action in GeminiBrain.APP_ACTIONS) runGeminiAppAction(action, heardText)
+
+        // "CMD:n" = isa sa Mga Utos ni idol (hal. play music) - ang EKSAKTONG action na ginawa niya ang gagawin.
+        val cmdNo = if (allowAction) GeminiBrain.CMD_ACTION.matchEntire(action)?.groupValues?.get(1)?.toIntOrNull() else null
+        val cmd = cmdNo?.let { geminiCommandSnapshot.getOrNull(it - 1) }
+        if (cmd != null && cmd.action.isNotBlank()) {
+            flashCommandEyes(cmd)
+            executeEsp32Actions(cmd.action, userCommand = true)
+        }
 
         val espAction = when (action) {
             "NONE" -> null
@@ -6153,7 +6264,8 @@ class MainActivity : ComponentActivity() {
             executeEsp32Actions(espAction)
         }
 
-        addVoiceLogEntry(heardText, "gemini${if (reply.badge.isNotEmpty()) " ${reply.badge}" else ""} → \"${text.take(70)}\" [$action${if (reply.mood.isNotEmpty()) "/${reply.mood}" else ""}]")
+        val cmdLabel = if (cmd != null) " → utos: \"${cmd.trigger.split("||").first().trim()}\"" else ""
+        addVoiceLogEntry(heardText, "gemini${if (reply.badge.isNotEmpty()) " ${reply.badge}" else ""} → \"${text.take(70)}\" [$action${if (reply.mood.isNotEmpty()) "/${reply.mood}" else ""}]$cmdLabel")
     }
 
     private fun onGeminiFail(candidates: List<String>, fail: GeminiBrain.Result.Fail) {
@@ -6198,7 +6310,7 @@ class MainActivity : ComponentActivity() {
                 flashCommandEyes(custom)
                 speak(custom.randomReply())
                 if (custom.action.isNotBlank()) {
-                    executeEsp32Actions(custom.action)
+                    executeEsp32Actions(custom.action, userCommand = true)
                 }
                 return "custom: \"${custom.trigger}\""
             }
@@ -7678,9 +7790,26 @@ class MainActivity : ComponentActivity() {
      * nagpapatugtog ng DFPlayer track bilang audio cue habang naglilipat, tapos kukunin ang
      * susunod na camera frame bilang litrato.
      */
+    // Mas malawak na pagkilala sa "kuhaan mo ako ng litrato", "picturan mo ako", "selfie tayo", atbp.
+    private val photoNounRegex = Regex("\\b(litrato|letrato|picture|pictures|pic|pik|photo|foto|selfie|larawan|kodak)\\b")
+    private val photoVerbRegex = Regex("\\b(kuha|kumuha|kuhaan|kuhanan|kunan|kunin|kuhain|kuhanin|take|magpicture|mag picture|picture|selfie)\\b")
+    private val photoDirectRegex = Regex("\\b(picturan|piktyuran|pikturan|kodakan|litratuhan|magselfie|mag selfie|selfie tayo|picture tayo|pa picture|papicture|picture mo kami)\\b")
+    private val photoQuestionRegex = Regex("\\b(paano|how|bakit|why|nasaan|saan|where|ano ang nasa|anong nasa|nasa litrato)\\b")
+
+    private fun isPhotoRequest(raw: String): Boolean {
+        val t = raw.lowercase()
+        if (photoTriggerPhrases.any { t.contains(it) }) return true
+        if (photoDirectRegex.containsMatchIn(t)) return true
+        if (photoQuestionRegex.containsMatchIn(t)) return false   // tanong tungkol sa litrato, hindi utos
+        return photoNounRegex.containsMatchIn(t) && photoVerbRegex.findAll(t).any { v ->
+            // ang "picture"/"selfie" ay pareho ng noun at verb - kailangan ng ibang salita bilang noun
+            v.value != "picture" && v.value != "selfie" || photoNounRegex.findAll(t).count() >= 2
+        }
+    }
+
     private fun tryHandlePhotoCommand(candidates: List<String>): String? {
         for (text in candidates) {
-            if (photoTriggerPhrases.any { text.contains(it) }) {
+            if (isPhotoRequest(text)) {
                 takePictureWithTransition()
                 return "take_picture"
             }
