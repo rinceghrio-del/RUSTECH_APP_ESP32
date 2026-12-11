@@ -38,14 +38,15 @@ import java.util.concurrent.TimeUnit
  * - "Parang Google": kapag naka-ON ang broadSearch, hindi lang balita/presyo ang hinahanap sa internet kundi halos lahat ng
  *   tanong na katotohanan (sino/ano/saan/kailan/magkano...). Para sa Gemini 3, ang model mismo ang magpapasya kung mag-se-search.
  * - Mas matibay sa error: 1 retry sa 5xx/network, tapos kusang lumilipat sa susunod na model
- *   (3.1 Flash-Lite -> 3.5 Flash-Lite -> 3.8 Flash -> 2.5 Flash) kapag busy (503), naubos ang quota (429), o 404.
+ *   (2.5 Flash -> 3.1/3.5 Flash-Lite -> 3.8 Flash) kapag busy (503), naubos ang quota (429), o 404.
  * - Ang API key ay HINDI naka-hardcode - sa app menu itinatype (public ang repo mo, wag i-commit ang key).
  */
 class GeminiBrain(baseClient: OkHttpClient) {
 
     companion object {
         // Palitan sa app (Menu -> Gemini) kung mag-shutdown o magbago ang model name.
-        const val DEFAULT_MODEL = "gemini-3.1-flash-lite"
+        // Default = 2.5 Flash kasi ito ang gumagana ngayon kapag busy/down ang Gemini 3.x.
+        const val DEFAULT_MODEL = "gemini-2.5-flash"
 
         // Mabilis muna, saka mas matibay: kapag busy (503), naubos ang quota (429), o wala na (404)
         // ang isang model, kusang sasalo ang susunod dito. Hindi na kailangang i-restart o palitan

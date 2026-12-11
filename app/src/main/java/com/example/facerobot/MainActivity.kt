@@ -366,6 +366,21 @@ class MainActivity : ComponentActivity() {
         get() = prefs.getInt("gemini_daily_limit", 500)
         set(value) { prefs.edit().putInt("gemini_daily_limit", value.coerceAtLeast(1)).apply() }
 
+    /**
+     * Isang beses lang: kung blangko o lumang default (3.1 Flash-Lite) ang naka-save na model,
+     * ilipat sa bagong default (2.5 Flash) - ito ang model na gumagana kapag busy ang Gemini 3.x.
+     * Hindi ginagalaw ang model na manual na pinili ng user (hal. 3.8 Flash).
+     */
+    private fun migrateGeminiModelIfNeeded() {
+        if (prefs.getBoolean("gemini_model_default_2_5", false)) return
+        val saved = prefs.getString("gemini_model", "") ?: ""
+        val edit = prefs.edit().putBoolean("gemini_model_default_2_5", true)
+        if (saved.isBlank() || saved == "gemini-3.1-flash-lite") {
+            edit.putString("gemini_model", GeminiBrain.DEFAULT_MODEL)
+        }
+        edit.apply()
+    }
+
     // Kapag OFF: hindi na magsasalita ang APP (TextToSpeech) - ang ESP32/DFPlayer na ang boses,
     // para hindi magsabay ang dalawang audio source.
     private var appTtsEnabled: Boolean
@@ -898,6 +913,7 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         GeminiBrain.language = appLanguage
+        migrateGeminiModelIfNeeded()
 
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         forceWifiForEsp32()
@@ -8418,12 +8434,12 @@ class MainActivity : ComponentActivity() {
         )
         val modelField = kit.field(
             "Model", GeminiBrain.DEFAULT_MODEL, geminiModel,
-            helper = tr("Kapag busy (503), naubos ang quota (429), o wala na ang model, kusang sasalo ang 3.5 Flash-Lite, 3.8 Flash, at 2.5 Flash — hindi mo na kailangang magpalit manually.")
+            helper = tr("Default: 2.5 Flash. Kapag busy (503), naubos ang quota (429), o wala na ang model, kusang sasalo ang 3.1/3.5 Flash-Lite at 3.8 Flash — hindi mo na kailangang magpalit manually.")
         )
         val modelChips = kit.chips(
             listOf(
                 GeminiBrain.DEFAULT_MODEL, "gemini-3.5-flash-lite", "gemini-3.6-flash", "gemini-3.8-flash",
-                "gemini-2.5-flash", "gemini-2.5-flash-lite"
+                "gemini-3.1-flash-lite", "gemini-2.5-flash-lite"
             )
         ) { picked -> modelField.edit.setText(picked) }
         val limitField = kit.field(
