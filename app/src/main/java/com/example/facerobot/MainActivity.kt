@@ -4834,12 +4834,12 @@ class MainActivity : ComponentActivity() {
     // I-convert na lang natin sa tamang tipo imbes na mag-crash.
     private fun prefStr(key: String, def: String? = null): String? {
         val v = try { prefs.all[key] } catch (_: Throwable) { null }
-        return when (v) {
-            null -> def
-            is String -> v
-            is Set<*> -> v.filterIsInstance<String>().joinToString("||").ifBlank { def }
+        return when {
+            v == null -> def
+            v is String -> v
+            v is Set<*> -> v.filterIsInstance<String>().joinToString("||").let { if (it.isBlank()) def else it }
             else -> v.toString()
-        } ?: def
+        }
     }
 
     private fun prefInt(key: String, def: Int): Int {
