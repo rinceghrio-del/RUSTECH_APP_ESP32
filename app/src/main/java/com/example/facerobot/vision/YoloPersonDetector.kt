@@ -1,5 +1,6 @@
 package com.example.facerobot.vision
 
+import com.example.facerobot.PerfMode
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.RectF
@@ -68,7 +69,7 @@ class YoloPersonDetector(context: Context, modelAssetName: String = "yolo_person
     init {
         try {
             val model = loadModelFile(context, modelAssetName)
-            val options = Interpreter.Options().apply { setNumThreads(4) }
+            val options = Interpreter.Options().apply { setNumThreads(PerfMode.tfliteThreads) }
             val interp = Interpreter(model, options)
             interpreter = interp
 
