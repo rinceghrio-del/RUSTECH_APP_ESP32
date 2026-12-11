@@ -255,7 +255,11 @@ class MainActivity : ComponentActivity() {
     private val sendIntervalMs = 300L
 
     private var lastYoloCheckTime = 0L
-    private val yoloIntervalMs = 400L
+    // Low-end mode: mas madalang (tingnan ang PerfMode.kt)
+    private val yoloIntervalMs: Long get() = if (PerfMode.lowEnd) 700L else 400L
+    private val yoloSearchIntervalMs: Long get() = if (PerfMode.lowEnd) 400L else 250L
+    private var lastFaceDetectTime = 0L
+    private val faceDetectIntervalMs: Long get() = if (PerfMode.lowEnd) 120L else 0L   // ~8 fps sa low-end
 
     private var consecutivePersonDetections = 0
     private val requiredConsecutiveDetections = 3
@@ -268,7 +272,7 @@ class MainActivity : ComponentActivity() {
     private val requiredConsecutivePetDetections = 3
 
     private var lastRecognitionTime = 0L
-    private val recognitionIntervalMs = 600L
+    private val recognitionIntervalMs: Long get() = if (PerfMode.lowEnd) 1200L else 600L
 
     private var closeFaceWidthRatio: Float
         get() = prefs.getFloat("close_face_ratio", 0.40f)
@@ -895,6 +899,7 @@ class MainActivity : ComponentActivity() {
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         forceWifiForEsp32()
 
+        applyPerfMode(startup = true)   // bago gumawa ng mga detector (threads)
         cameraExecutor = Executors.newSingleThreadExecutor()
         yoloDetector = YoloPersonDetector(this)
         faceEmbedder = FaceEmbedder(this)
@@ -907,7 +912,9 @@ class MainActivity : ComponentActivity() {
         applyImmersive(window)
         showEyesUi()
         startEspHeartbeat()
-        setupDepthModel()
+        roboEyesView.maxFps = if (PerfMode.lowEnd) 30 else 60
+        // Low-end: ang depth model (~66MB) ay ilo-load lang kapag kailangan na ng Camera Nav
+        if (!PerfMode.lowEnd) setupDepthModel()
         headScanHandler.post(headScanWatcherRunnable)
         observeHandler.postDelayed(observeTickRunnable, 8000L)
         pitHandler.postDelayed(pitPollRunnable, 3000L)
@@ -2190,7 +2197,8 @@ class MainActivity : ComponentActivity() {
         addGroup("⚙️", tr("SISTEMA"), 0x337C9CFF) {
             listOf(
                 makeCard("📦", "Export / Import", tr("Settings backup")) { settingsBackupUi.show() },
-                makeCard("🗒️", "Voice Log", tr("Kasaysayan")) { showVoiceLogDialog() }
+                makeCard("🗒️", "Voice Log", tr("Kasaysayan")) { showVoiceLogDialog() },
+                makeCard("⚡", tr("Low-end Mode"), if (PerfMode.lowEnd) tr("Naka-on") else tr("Naka-off")) { showLowEndDialog() }
             )
         }
 
@@ -2733,7 +2741,7 @@ class MainActivity : ComponentActivity() {
 
     private fun processEyesFrame(imageProxy: ImageProxy) {
         val now = System.currentTimeMillis()
-        if (!yoloDetector.isReady || now - lastYoloCheckTime < (if (personSearchActive) 250L else yoloIntervalMs)) {
+        if (!yoloDetector.isReady || now - lastYoloCheckTime < (if (personSearchActive) yoloSearchIntervalMs else yoloIntervalMs)) {
             imageProxy.close()
             return
         }
@@ -2794,6 +2802,13 @@ class MainActivity : ComponentActivity() {
             imageProxy.close()
             return
         }
+        // Low-end: hindi bawat frame ang face detection (sapat pa rin para sa pag-track ng ulo)
+        val nowMs = System.currentTimeMillis()
+        if (nowMs - lastFaceDetectTime < faceDetectIntervalMs) {
+            imageProxy.close()
+            return
+        }
+        lastFaceDetectTime = nowMs
 
         val rotation = imageProxy.imageInfo.rotationDegrees
         val inputImage = InputImage.fromMediaImage(mediaImage, rotation)
@@ -5216,6 +5231,97 @@ class MainActivity : ComponentActivity() {
     //  - tatawag lang kay Gemini kapag NAGBAGO ang eksena (o 90s na may tao pero walang bagong sinabi)
     //  - bibigyan si Gemini ng mga huling sinabi niya para hindi umulit; blangko ang sagot = tahimik
     //  - titigil kapag 70% na ng daily limit ang nagamit, para may natira sa totoong usapan
+    // ======================= LOW-END MODE (4GB RAM) - tingnan ang PerfMode.kt =======================
+    private var lowEndMode: Boolean
+        get() = if (prefs.contains("low_end_mode")) prefs.getBoolean("low_end_mode", false) else PerfMode.recommended(this)
+        set(value) { prefs.edit().putBoolean("low_end_mode", value).apply() }
+
+    /** Ilapat agad ang mga bagay na hindi kailangan ng restart. */
+    private fun applyPerfMode(startup: Boolean) {
+        PerfMode.lowEnd = lowEndMode
+        if (::roboEyesView.isInitialized) roboEyesView.maxFps = if (PerfMode.lowEnd) 30 else 60
+        if (startup) return
+        if (PerfMode.lowEnd) releaseDepthModelIfIdle("low-end mode") else setupDepthModel()
+    }
+
+    /** Low-end: pakawalan ang depth model (~66MB + buffers) kapag hindi ginagamit ang Camera Nav. */
+    private fun releaseDepthModelIfIdle(reason: String): Boolean {
+        if (navActive || navCalibrating || navTestMode || depthModelBusy) return false
+        val analyzer = obstacleAnalyzer ?: return false
+        obstacleAnalyzer = null
+        // Sa cameraExecutor isinasara para hindi masabay sa frame na gumagamit pa nito (native crash)
+        cameraExecutor.execute { try { analyzer.close() } catch (_: Throwable) {} }
+        addVoiceLogEntry("⚡ Low-end", "depth model pinakawalan ($reason)")
+        return true
+    }
+
+    @Suppress("DEPRECATION")
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        if (!PerfMode.lowEnd) return
+        if (level >= android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW) {
+            releaseDepthModelIfIdle("kapos sa RAM")
+        }
+    }
+
+    private fun showLowEndDialog() {
+        val kit = settingsKit
+        val page = kit.page()
+        val ram = PerfMode.ramInfo(this)
+        val gb = String.format(Locale.US, "%.1f", ram.totalMb / 1024f)
+        val freeGb = String.format(Locale.US, "%.1f", ram.availMb / 1024f)
+
+        val sec = kit.section("⚡", tr("Low-end Mode"), tr("Para sa phone na 4GB RAM pababa"), 0x33FFB84D)
+        kit.add(
+            sec.body,
+            kit.note(
+                tr("📱 Phone mo: {0} GB RAM (libre ngayon: {1} GB). Heap ng app: {2} MB.", gb, freeGb, ram.heapMb) +
+                    if (PerfMode.recommended(this)) tr(" Inirerekomenda: ON.") else tr(" Inirerekomenda: OFF."),
+                if (PerfMode.recommended(this)) SettingsKit.WARN else SettingsKit.INFO
+            ),
+            10
+        )
+        val row = kit.switchRow(
+            tr("⚡ Low-end mode"),
+            tr("Mas magaan sa CPU at RAM. Gumagana pa rin si Gemini gamit ang parehong API key."),
+            lowEndMode
+        )
+        kit.add(sec.body, row.view, 10)
+        kit.add(
+            sec.body,
+            kit.note(
+                tr("Kapag ON: 2 CPU threads lang ang AI models, mas madalang ang YOLO/face detection, 30 fps ang mata, hindi na nilo-load ang depth model ng Camera Nav hangga't hindi ginagamit, mas maliit na larawan kay Gemini, at mas madalang ang Kusang Paningin."),
+                SettingsKit.INFO
+            ),
+            8
+        )
+        kit.add(sec.body, kit.note(tr("Ang CPU threads ng AI models ay magbabago pagka-restart ng app."), SettingsKit.INFO), 8)
+        if (!micEngineAndroid && !cloudModeOn) {
+            kit.add(
+                sec.body,
+                kit.note(tr("💡 Tip: Vosk (offline) ang voice engine mo. Mas tipid sa RAM ang Android recognizer (Menu > Voice Engine)."), SettingsKit.WARN),
+                8
+            )
+        }
+        kit.add(page, sec.card, 12)
+
+        ModernDialog()
+            .setView(kit.scroll(page))
+            .setPositiveButton(tr("I-save")) { _, _ ->
+                val changed = row.isChecked != PerfMode.lowEnd
+                lowEndMode = row.isChecked
+                applyPerfMode(startup = false)
+                statusText.text = when {
+                    !changed -> if (PerfMode.lowEnd) tr("⚡ Low-end mode: naka-on") else tr("⚡ Low-end mode: naka-off")
+                    PerfMode.lowEnd -> tr("⚡ Low-end mode: naka-on (i-restart ang app para sa buong epekto)")
+                    else -> tr("⚡ Low-end mode: naka-off (i-restart ang app para sa buong epekto)")
+                }
+            }
+            .setNegativeButton("Cancel", null)
+            .showImmersive()
+        kit.staggerIn(page)
+    }
+
     private var observeEnabled: Boolean
         get() = prefs.getBoolean("observe_enabled", true)
         set(value) { prefs.edit().putBoolean("observe_enabled", value).apply() }
@@ -5230,9 +5336,9 @@ class MainActivity : ComponentActivity() {
     private var lastObserveSignature: IntArray? = null     // ng huling frame na ipinadala kay Gemini
     private val recentObservations = ArrayList<String>()   // huling mga sinabi niya (para di umulit)
     @Volatile private var lastMotionTime = 0L              // huling galaw ng robot (ikot/abante/sayaw)
-    private val observeCheckMs = 4000L                     // gaano kadalas sumilip kung may nagbago
+    private val observeCheckMs: Long get() = if (PerfMode.lowEnd) 8000L else 4000L                     // gaano kadalas sumilip kung may nagbago
     private val observeChangeThreshold = 0.05f             // ITAAS kung masyadong madalas; BABAAN kung hindi nakakapansin
-    private val observeHeartbeatMs = 90_000L               // may tao pero walang nagbago: magkomento pa rin tuwing ganito katagal
+    private val observeHeartbeatMs: Long get() = if (PerfMode.lowEnd) 180_000L else 90_000L               // may tao pero walang nagbago: magkomento pa rin tuwing ganito katagal
     private val observeDailyBudgetFraction = 0.7f
     private val observeCaptureCallback: (Bitmap) -> Unit = { bitmap -> onObserveFrame(bitmap) }
 
@@ -5259,7 +5365,8 @@ class MainActivity : ComponentActivity() {
         if (wakeEnabled && now < awakeUntil) return                 // may kausap - wag sumabat
         if (now < pitReactionUntil) return                          // nagre-react sa pit
         if (now - lastMotionTime < 4000L) return                    // gumagalaw ang robot - malabo at iba ang eksena
-        if (now - lastObserveCallTime < observeIntervalSec * 1000L) return
+        val minObserveSec = if (PerfMode.lowEnd) maxOf(observeIntervalSec, 45) else observeIntervalSec
+        if (now - lastObserveCallTime < minObserveSec * 1000L) return
         if (now - lastGeminiRequestTime < geminiMinIntervalMs + 1000L) return
         if (now < geminiCooldownUntil) return
         if (geminiUsedToday() >= (geminiDailyLimit * observeDailyBudgetFraction).toInt()) return
@@ -5333,7 +5440,7 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private fun scaleForVision(src: Bitmap, maxSide: Int = 768): Bitmap {
+    private fun scaleForVision(src: Bitmap, maxSide: Int = if (PerfMode.lowEnd) 512 else 768): Bitmap {
         val longSide = maxOf(src.width, src.height)
         if (longSide <= maxSide) return src
         val ratio = maxSide.toFloat() / longSide
@@ -7415,6 +7522,7 @@ class MainActivity : ComponentActivity() {
                     enterNavMode()
                 } else {
                     // MOVING na ang robot pero wala pang depth model - ipaalam para hindi mukhang "walang nangyayari"
+                    if (!depthModelBusy) setupDepthModel()   // low-end: ngayon lang ilo-load
                     statusText.text = if (depthModelBusy) {
                         tr("⏳ Camera Nav: hinihintay ang depth model...")
                     } else {
@@ -7659,7 +7767,7 @@ class MainActivity : ComponentActivity() {
 
     private fun bitmapToBase64Jpeg(bitmap: Bitmap): String {
         val stream = java.io.ByteArrayOutputStream()
-        bitmap.compress(Bitmap.CompressFormat.JPEG, 80, stream)
+        bitmap.compress(Bitmap.CompressFormat.JPEG, if (PerfMode.lowEnd) 70 else 80, stream)
         return android.util.Base64.encodeToString(stream.toByteArray(), android.util.Base64.NO_WRAP)
     }
 
@@ -7802,6 +7910,7 @@ class MainActivity : ComponentActivity() {
 
     private fun startNavTest() {
         if (obstacleAnalyzer == null) {
+            setupDepthModel()
             statusText.text = tr("❌ Wala pang depth model (hintayin ang download/load)")
             return
         }
@@ -7820,6 +7929,7 @@ class MainActivity : ComponentActivity() {
 
     private fun startNavCalibration() {
         if (obstacleAnalyzer == null) {
+            setupDepthModel()
             statusText.text = tr("❌ Wala pang depth model (hintayin ang download/load)")
             return
         }
