@@ -5118,11 +5118,20 @@ class MainActivity : ComponentActivity() {
     private var lastPitPhrase = ""
 
     /**
-     * Ang "Sasabihin" ay pwedeng higit sa isa, pinaghihiwalay ng "||" (kapareho ng greetings at
-     * sariling utos sa app). Random ang pipiliin, at hindi agad inuulit ang huling nasabi.
+     * Hatiin ang "Sasabihin" sa maraming linya: "||" (dalawang pipe) O bagong linya (Enter).
+     * Sinasama rin ang full-width na ｜ kung sakaling iyon ang nailagay ng keyboard.
+     */
+    private fun splitPitPhrases(raw: String): List<String> =
+        raw.replace('｜', '|')
+            .split(Regex("\\|\\||\\r?\\n"))
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+
+    /**
+     * Random ang pipiliin sa mga linya, at hindi agad inuulit ang huling nasabi.
      */
     private fun pickPitPhrase(): String {
-        val lines = pitPhrase.split("||").map { it.trim() }.filter { it.isNotEmpty() }
+        val lines = splitPitPhrases(pitPhrase)
         if (lines.isEmpty()) return pitPhrase.trim()
         if (lines.size == 1) return lines[0]
         val pool = lines.filter { it != lastPitPhrase }.ifEmpty { lines }
@@ -5278,13 +5287,34 @@ class MainActivity : ComponentActivity() {
             setPadding(0, 0, 0, 16)
         }
         val phraseLabel = TextView(this).apply {
-            text = tr("Sasabihin (kapag TTS ng app ang boses). Pwedeng higit sa isa - paghiwalayin ng  ||  (dalawang pipe) at random ang pipiliin:")
+            text = tr("Sasabihin (kapag TTS ng app ang boses). Pwedeng higit sa isa - paghiwalayin ng  ||  (dalawang pipe) O ilagay bawat linya sa sariling linya (Enter). Random ang pipiliin:")
         }
         val phraseInput = EditText(this).apply {
-            inputType = InputType.TYPE_CLASS_TEXT
-            hint = tr("hal. Ay nako, may bangin! || Dahan-dahan, mahuhulog tayo!")
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE
+            isSingleLine = false
+            minLines = 2
+            maxLines = 5
+            gravity = android.view.Gravity.TOP or android.view.Gravity.START
+            hint = tr("hal. Ay nako, may bangin!\nDahan-dahan, mahuhulog tayo!")
             setText(pitPhrase)
         }
+        // Live na bilang para agad makita kung tama ang pagkakahiwalay ng mga linya.
+        val phraseCount = TextView(this).apply {
+            textSize = 11f
+            setTextColor(0xFF6B7084.toInt())
+            setPadding(0, 4, 0, 0)
+        }
+        fun refreshPhraseCount() {
+            val n = splitPitPhrases(phraseInput.text.toString()).size
+            phraseCount.text = if (n <= 1) tr("1 linya lang ang nasa-basa - gagamitin ito palagi.")
+                else tr("{0} linya ang nasa-basa - random ang pipiliin bawat trigger.", n)
+        }
+        phraseInput.addTextChangedListener(object : android.text.TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {}
+            override fun afterTextChanged(s: android.text.Editable?) { refreshPhraseCount() }
+        })
+        refreshPhraseCount()
         val trackLabel = TextView(this).apply {
             text = tr("DFPlayer track (kapag OFF ang Gemini at OFF ang app TTS). Pwedeng higit sa isa, pinaghihiwalay ng kuwit - random ang pipiliin:")
             setPadding(0, 16, 0, 0)
@@ -5311,6 +5341,7 @@ class MainActivity : ComponentActivity() {
             addView(note)
             addView(phraseLabel)
             addView(phraseInput)
+            addView(phraseCount)
             addView(trackLabel)
             addView(trackInput)
             addView(testButton)
