@@ -30,7 +30,7 @@ object SettingsBackupCore {
     }
 
     /** Hindi kailanman isinasama: mga bilang/cache na sa device lang na iyon. */
-    private val NEVER_KEYS = setOf("gemini_count", "gemini_count_day", "rm_info", "robot_memory_json")
+    private val NEVER_KEYS = setOf("gemini_count", "gemini_count_day", "rm_info", "robot_memory_json", "low_end_mode")
 
     /** Mga lihim. Isinasama LAMANG kapag pinili ni user ang "isama ang secrets". */
     private val SECRET_KEYS = setOf(
