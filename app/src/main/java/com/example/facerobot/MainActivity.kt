@@ -976,6 +976,40 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    private fun copyCrashToClipboard(text: String) {
+        try {
+            val cm = getSystemService(CLIPBOARD_SERVICE) as? android.content.ClipboardManager
+            cm?.setPrimaryClip(android.content.ClipData.newPlainText("crash", text))
+            Toast.makeText(this, tr("Nakopya ang crash log"), Toast.LENGTH_SHORT).show()
+        } catch (_: Throwable) {}
+    }
+
+    /** Ipakita agad ang error (hindi kailangang mag-crash at mag-reopen ng app). */
+    private fun showErrorDialog(error: Throwable, where: String) {
+        val sw = java.io.StringWriter()
+        error.printStackTrace(java.io.PrintWriter(sw))
+        val trace = sw.toString()
+        try { prefs.edit().putString("last_crash", trace.take(12000)).commit() } catch (_: Throwable) {}
+        try {
+            val body = TextView(this).apply {
+                text = trace.lineSequence().take(60).joinToString("\n")
+                textSize = 10f
+                typeface = android.graphics.Typeface.MONOSPACE
+                setTextIsSelectable(true)
+            }
+            ModernDialog()
+                .setTitle("💥 $where")
+                .setMessage(tr("May error sa parteng ito. Pindutin ang \"Kopyahin lahat\" at ipadala ito."))
+                .setView(body)
+                .setPositiveButton(tr("Kopyahin lahat")) { _, _ -> copyCrashToClipboard(trace) }
+                .setNegativeButton(tr("Isara"), null)
+                .showImmersive()
+        } catch (_: Throwable) {
+            addVoiceLogEntry("💥 $where", error.toString())
+            try { Toast.makeText(this, error.toString().take(180), Toast.LENGTH_LONG).show() } catch (_: Throwable) {}
+        }
+    }
+
     private fun showLastCrashIfAny() {
         val trace = prefs.getString("last_crash", null) ?: return
         prefs.edit().remove("last_crash").apply()
@@ -990,13 +1024,7 @@ class MainActivity : ComponentActivity() {
                 .setTitle(tr("💥 Last crash"))
                 .setMessage(tr("Ito ang dahilan kung bakit nagsara ang app. Pindutin ang \"Kopyahin lahat\" at ipadala ito."))
                 .setView(body)
-                .setPositiveButton(tr("Kopyahin lahat")) { _, _ ->
-                    try {
-                        val cm = getSystemService(CLIPBOARD_SERVICE) as? android.content.ClipboardManager
-                        cm?.setPrimaryClip(android.content.ClipData.newPlainText("crash", trace))
-                        Toast.makeText(this, tr("Nakopya ang crash log"), Toast.LENGTH_SHORT).show()
-                    } catch (_: Throwable) {}
-                }
+                .setPositiveButton(tr("Kopyahin lahat")) { _, _ -> copyCrashToClipboard(trace) }
                 .setNegativeButton(tr("Isara"), null)
                 .showImmersive()
         } catch (_: Throwable) {
@@ -4799,22 +4827,56 @@ class MainActivity : ComponentActivity() {
     private val autoSleepHandler = Handler(android.os.Looper.getMainLooper())
 
     private val defaultSleepPhrases = "matulog ka muna\ntulog ka muna\nmatulog ka na\nsleep mode\ngo to sleep"
+
+    // ----- Ligtas na pagbasa ng prefs -----
+    // Lumang version: may settings na naka-save bilang Set<String> o String. Kapag ibang tipo ang
+    // nakaimbak, nag-throw ang getString/getInt (ClassCastException) at nag-crash ang dialog.
+    // I-convert na lang natin sa tamang tipo imbes na mag-crash.
+    private fun prefStr(key: String, def: String? = null): String? {
+        val v = try { prefs.all[key] } catch (_: Throwable) { null }
+        return when (v) {
+            null -> def
+            is String -> v
+            is Set<*> -> v.filterIsInstance<String>().joinToString("||").ifBlank { def }
+            else -> v.toString()
+        } ?: def
+    }
+
+    private fun prefInt(key: String, def: Int): Int {
+        val v = try { prefs.all[key] } catch (_: Throwable) { null }
+        return when (v) {
+            is Int -> v
+            is Number -> v.toInt()
+            is String -> v.trim().toIntOrNull() ?: def
+            else -> def
+        }
+    }
+
+    private fun prefBool(key: String, def: Boolean): Boolean {
+        val v = try { prefs.all[key] } catch (_: Throwable) { null }
+        return when (v) {
+            is Boolean -> v
+            is String -> when (v.trim().lowercase()) { "true", "1", "on", "yes" -> true; "false", "0", "off", "no" -> false; else -> def }
+            else -> def
+        }
+    }
+
     private var sleepPhrasesRaw: String
-        get() = prefs.getString("sleep_phrases", null) ?: defaultSleepPhrases
+        get() = prefStr("sleep_phrases") ?: defaultSleepPhrases
         set(value) { prefs.edit().putString("sleep_phrases", value).apply() }
     private var sleepSayText: String
-        get() = prefs.getString("sleep_say_text", null) ?: "Sige, matutulog muna ako. Gisingin mo lang ako kapag kailangan mo ako."
+        get() = prefStr("sleep_say_text") ?: "Sige, matutulog muna ako. Gisingin mo lang ako kapag kailangan mo ako."
         set(value) { prefs.edit().putString("sleep_say_text", value).apply() }
     private var sleepWakeText: String
-        get() = prefs.getString("sleep_wake_text", null) ?: "Gising na po ako! Ano po 'yun?"
+        get() = prefStr("sleep_wake_text") ?: "Gising na po ako! Ano po 'yun?"
         set(value) { prefs.edit().putString("sleep_wake_text", value).apply() }
     private var sleepIdleMinutes: Int       // 0 = hindi matutulog nang kusa
-        get() = prefs.getInt("sleep_idle_minutes", 10).coerceIn(0, 240)
+        get() = prefInt("sleep_idle_minutes", 10).coerceIn(0, 240)
         set(value) { prefs.edit().putInt("sleep_idle_minutes", value.coerceIn(0, 240)).apply() }
     // True = matutulog pagkalipas ng sleepIdleMinutes mula sa huling gising/app start, KAHIT may nakikita,
     // naririnig, o gumagalaw sa paligid. False = dating behavior (naghihintay munang walang tao/boses/galaw).
     private var sleepForceTimer: Boolean
-        get() = prefs.getBoolean("sleep_force_timer", true)
+        get() = prefBool("sleep_force_timer", true)
         set(value) { prefs.edit().putBoolean("sleep_force_timer", value).apply() }
     @Volatile private var sleepAwakeSince = System.currentTimeMillis()   // simula ng bilang ng fixed timer
     @Volatile private var sleepBusyEndedAt = 0L   // huling beses na may kritikal na ginagawa (nagsasalita, Gemini, atbp.)
@@ -4838,14 +4900,14 @@ class MainActivity : ComponentActivity() {
     // Mga DFPlayer track ng sleep mode: LISTAHAN na pinaghihiwalay ng kuwit (hal. "12,13,14"), random ang pipiliin.
     // Kung may dating isang track lang na naka-save ("sleep_track"/"sleep_wake_track"), iyon ang gagamitin.
     private fun legacySingleTrack(key: String): String {
-        val v = try { prefs.getInt(key, 0) } catch (e: ClassCastException) { 0 }
+        val v = prefInt(key, 0)
         return if (v > 0) v.toString() else ""
     }
     private var sleepTracksRaw: String
-        get() = prefs.getString("sleep_tracks", null) ?: legacySingleTrack("sleep_track")
+        get() = prefStr("sleep_tracks") ?: legacySingleTrack("sleep_track")
         set(value) { prefs.edit().putString("sleep_tracks", TrackList.normalize(value)).apply() }
     private var sleepWakeTracksRaw: String
-        get() = prefs.getString("sleep_wake_tracks", null) ?: legacySingleTrack("sleep_wake_track")
+        get() = prefStr("sleep_wake_tracks") ?: legacySingleTrack("sleep_wake_track")
         set(value) { prefs.edit().putString("sleep_wake_tracks", TrackList.normalize(value)).apply() }
 
     private fun sleepPhraseList(): List<String> =
@@ -5066,6 +5128,15 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun showSleepDialog() {
+        try {
+            showSleepDialogInner()
+        } catch (t: Throwable) {
+            // Huwag mag-crash: ipakita agad ang error para malaman ang dahilan.
+            showErrorDialog(t, tr("Sleep Mode"))
+        }
+    }
+
+    private fun showSleepDialogInner() {
         val phrasesInput = EditText(this).apply {
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE
             minLines = 3
