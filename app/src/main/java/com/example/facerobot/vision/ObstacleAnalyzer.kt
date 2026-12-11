@@ -1,5 +1,6 @@
 package com.example.facerobot.vision
 
+import com.example.facerobot.PerfMode
 import android.graphics.Bitmap
 import org.tensorflow.lite.Interpreter
 import java.io.File
@@ -82,7 +83,7 @@ class ObstacleAnalyzer(modelFile: File) : AutoCloseable {
     private var commitStart = 0L
 
     init {
-        val options = Interpreter.Options().apply { setNumThreads(4) }
+        val options = Interpreter.Options().apply { setNumThreads(PerfMode.tfliteThreads) }
         interpreter = Interpreter(modelFile, options)
     }
 
