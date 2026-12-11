@@ -980,10 +980,16 @@ class MainActivity : ComponentActivity() {
         val trace = prefs.getString("last_crash", null) ?: return
         prefs.edit().remove("last_crash").apply()
         try {
-            val lines = trace.lineSequence().take(25).joinToString("\n")
-            android.app.AlertDialog.Builder(this)
-                .setTitle(tr("💥 Last crash (para malaman ang dahilan)"))
-                .setMessage(lines)
+            val body = TextView(this).apply {
+                text = trace.lineSequence().take(80).joinToString("\n")
+                textSize = 10f
+                typeface = android.graphics.Typeface.MONOSPACE
+                setTextIsSelectable(true)
+            }
+            ModernDialog()
+                .setTitle(tr("💥 Last crash"))
+                .setMessage(tr("Ito ang dahilan kung bakit nagsara ang app. Pindutin ang \"Kopyahin lahat\" at ipadala ito."))
+                .setView(body)
                 .setPositiveButton(tr("Kopyahin lahat")) { _, _ ->
                     try {
                         val cm = getSystemService(CLIPBOARD_SERVICE) as? android.content.ClipboardManager
@@ -992,7 +998,7 @@ class MainActivity : ComponentActivity() {
                     } catch (_: Throwable) {}
                 }
                 .setNegativeButton(tr("Isara"), null)
-                .show()
+                .showImmersive()
         } catch (_: Throwable) {
             addVoiceLogEntry("💥 crash", trace.lineSequence().firstOrNull() ?: "")
         }
