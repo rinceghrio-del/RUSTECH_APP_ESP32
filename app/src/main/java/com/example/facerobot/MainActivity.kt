@@ -401,7 +401,7 @@ class MainActivity : ComponentActivity() {
     private var elevenLabsLoudnessEnhancer: LoudnessEnhancer? = null
     @Volatile private var elevenLabsBusy = false
 
-    // Nagre-reset ang daily quota ng Google ng midnight Pacific time (mga 3 PM sa Pilipinas).
+    // Nagre-reset ang daily quota ng Google ng midnight Pacific time (~4 PM sa Pilipinas tuwing Disyembre, ~3 PM kapag summer).
     private fun geminiQuotaDay(): String {
         val f = SimpleDateFormat("yyyy-MM-dd", Locale.US)
         f.timeZone = java.util.TimeZone.getTimeZone("America/Los_Angeles")
@@ -5506,7 +5506,9 @@ class MainActivity : ComponentActivity() {
                             }
                         }
                         is GeminiBrain.Result.Fail -> {
-                            if (result.kind == GeminiBrain.FailKind.RATE_LIMIT) {
+                            if (result.kind == GeminiBrain.FailKind.RATE_LIMIT ||
+                                result.kind == GeminiBrain.FailKind.BUSY
+                            ) {
                                 geminiCooldownUntil = System.currentTimeMillis() + 60_000L
                             }
                             var note = ""
@@ -6286,8 +6288,11 @@ class MainActivity : ComponentActivity() {
         roboEyesView.clearFlash()
         roboEyesView.flashMood(RoboEyesView.Mood.SAD, 2500L) // malungkot kapag nabigo si Gemini
         val heardText = candidates.first()
-        if (fail.kind == GeminiBrain.FailKind.RATE_LIMIT) {
-            geminiCooldownUntil = System.currentTimeMillis() + 20_000L
+        when (fail.kind) {
+            GeminiBrain.FailKind.RATE_LIMIT -> geminiCooldownUntil = System.currentTimeMillis() + 20_000L
+            // Puno ang lahat ng model sa Google (503) - mabilis bumalik ito, kaya maikling pahinga lang.
+            GeminiBrain.FailKind.BUSY -> geminiCooldownUntil = System.currentTimeMillis() + 15_000L
+            else -> {}
         }
 
         // Fallback: subukan ang dating lokal na pagtutugma para gumana pa rin ang mga utos.
@@ -6302,6 +6307,7 @@ class MainActivity : ComponentActivity() {
                 speak(
                     when (fail.kind) {
                         GeminiBrain.FailKind.RATE_LIMIT -> tr("Sandali lang, napagod ang utak ko. Mamaya ulit tayo mag-usap.")
+                        GeminiBrain.FailKind.BUSY -> tr("Sandali lang, puno ng tao sa Google ngayon. Subukan ulit mamaya.")
                         GeminiBrain.FailKind.NETWORK -> tr("Wala akong signal ngayon, hindi ako makapag-isip nang malalim.")
                         GeminiBrain.FailKind.BAD_KEY -> tr("Mukhang may mali sa API key ko. Pakitingnan sa menu.")
                         GeminiBrain.FailKind.BLOCKED -> tr("Hmm, hindi ko masagot yan. Iba na lang.")
@@ -8406,16 +8412,16 @@ class MainActivity : ComponentActivity() {
             ),
             6
         )
-        kit.add(secKey.body, kit.note(tr("Nagre-reset ~3 PM oras sa Pilipinas."), SettingsKit.INFO), 6)
+        kit.add(secKey.body, kit.note(tr("Nagre-reset tuwing midnight sa California (~4 PM sa Pilipinas tuwing Disyembre, ~3 PM kapag summer)."), SettingsKit.INFO), 6)
         val keyField = kit.field(
             tr("API key (kunin sa aistudio.google.com)"), "AIza...", geminiApiKey, secret = true
         )
         val modelField = kit.field(
             "Model", GeminiBrain.DEFAULT_MODEL, geminiModel,
-            helper = tr("Kung nag-shutdown o nagbago ang pangalan ng model, palitan dito. Kapag hindi na mahanap, kusang babalik sa default.")
+            helper = tr("Kapag busy (503), naubos ang quota (429), o wala na ang model, kusang sasalo ang 3.5 Flash-Lite at 3.8 Flash — hindi mo na kailangang magpalit manually.")
         )
         val modelChips = kit.chips(
-            listOf(GeminiBrain.DEFAULT_MODEL, "gemini-2.5-flash-lite", "gemini-2.5-flash")
+            listOf(GeminiBrain.DEFAULT_MODEL, "gemini-3.5-flash-lite", "gemini-3.6-flash", "gemini-3.8-flash")
         ) { picked -> modelField.edit.setText(picked) }
         val limitField = kit.field(
             tr("Daily limit (tingnan sa AI Studio, hal. 500)"), "500", geminiDailyLimit.toString(), numeric = true

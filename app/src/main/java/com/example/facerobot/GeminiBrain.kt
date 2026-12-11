@@ -37,7 +37,8 @@ import java.util.concurrent.TimeUnit
  *   na Inquirer/Manila Bulletin/Rappler) at iyon ang ibinabalita ni Rustech. "Ano pa?" = susunod na mga balita.
  * - "Parang Google": kapag naka-ON ang broadSearch, hindi lang balita/presyo ang hinahanap sa internet kundi halos lahat ng
  *   tanong na katotohanan (sino/ano/saan/kailan/magkano...). Para sa Gemini 3, ang model mismo ang magpapasya kung mag-se-search.
- * - Mas matibay sa error: 1 retry sa 5xx/network, fallback sa DEFAULT_MODEL kapag 404 ang model name.
+ * - Mas matibay sa error: 1 retry sa 5xx/network, tapos kusang lumilipat sa susunod na model
+ *   (3.1 Flash-Lite -> 3.5 Flash-Lite -> 3.8 Flash) kapag busy (503), naubos ang quota (429), o 404.
  * - Ang API key ay HINDI naka-hardcode - sa app menu itinatype (public ang repo mo, wag i-commit ang key).
  */
 class GeminiBrain(baseClient: OkHttpClient) {
@@ -45,6 +46,16 @@ class GeminiBrain(baseClient: OkHttpClient) {
     companion object {
         // Palitan sa app (Menu -> Gemini) kung mag-shutdown o magbago ang model name.
         const val DEFAULT_MODEL = "gemini-3.1-flash-lite"
+
+        // Mabilis muna, saka mas matibay: kapag busy (503), naubos ang quota (429), o wala na (404)
+        // ang isang model, kusang sasalo ang susunod dito. Hindi na kailangang i-restart o palitan
+        // ang setting sa app. Hanggang 3 model lang ang sinusubukan para hindi tumagal ang paghihintay.
+        val SPEED_MODELS = listOf(
+            "gemini-3.1-flash-lite",
+            "gemini-3.5-flash-lite",
+            "gemini-3.8-flash"
+        )
+        private const val MAX_MODELS_PER_REQUEST = 3
 
         // "fil" = Tagalog/Taglish (default), "en" = English. Itinatakda ng MainActivity ayon sa wika ng app.
         @Volatile var language: String = "fil"
@@ -159,7 +170,7 @@ class GeminiBrain(baseClient: OkHttpClient) {
         val badge: String get() = if (news) "📰" else if (searched) "🌐" else ""
     }
 
-    enum class FailKind { NO_KEY, BAD_KEY, RATE_LIMIT, NETWORK, BLOCKED, OTHER }
+    enum class FailKind { NO_KEY, BAD_KEY, RATE_LIMIT, BUSY, NETWORK, BLOCKED, OTHER }
 
     sealed class Result {
         data class Ok(val reply: Reply) : Result()
@@ -347,7 +358,7 @@ class GeminiBrain(baseClient: OkHttpClient) {
     /**
      * Pinakamabilis na "pag-iisip" para sa robot na nakikipag-usap (hindi kailangan ng malalim na reasoning):
      *  - Gemini 3 Flash / Flash-Lite -> "minimal"
-     *  - Gemini 3 Pro                 -> "low" (hindi supported ang minimal)
+     *  - Gemini 3.8 Flash / Gemini 3 Pro -> "low" (hindi supported ang minimal sa mga ito)
      *  - Gemini 2.5 Flash / Flash-Lite -> thinkingBudget 0
      *  - iba (hal. image model, 2.5 Pro) -> wala, hayaan ang default
      * Kapag tinanggihan ng API (400), tinatanggal ito at inuulit ang tawag (tingnan sa attempt()).
@@ -356,6 +367,8 @@ class GeminiBrain(baseClient: OkHttpClient) {
         val m = model.lowercase()
         if (m.contains("image") || m.contains("tts") || m.contains("live")) return null
         return when {
+            // Ang 3.8 Flash ay error kapag "minimal" - "low" ang pinakamabilis na tinatanggap niya.
+            m.startsWith("gemini-3.8") -> JSONObject().put("thinkingLevel", "low")
             m.startsWith("gemini-3") && m.contains("pro") -> JSONObject().put("thinkingLevel", "low")
             m.startsWith("gemini-3") && m.contains("flash") -> JSONObject().put("thinkingLevel", "minimal")
             m.startsWith("gemini-2.5-flash") -> JSONObject().put("thinkingBudget", 0)
@@ -409,22 +422,37 @@ class GeminiBrain(baseClient: OkHttpClient) {
         body: JSONObject,
         bodyWithoutTools: JSONObject?,
         onResult: (Result) -> Unit
-    ) = attempt(apiKey, model, body, bodyWithoutTools, 0, false, onResult)
+    ) {
+        // [napiling model] + mabilis na sasalo (3.1-lite -> 3.5-lite -> 3.8-flash), hanggang 3 lang.
+        val chain = ArrayList<String>(MAX_MODELS_PER_REQUEST)
+        chain.add(model)
+        for (m in SPEED_MODELS) {
+            if (chain.size >= MAX_MODELS_PER_REQUEST) break
+            if (m != model) chain.add(m)
+        }
+        attempt(apiKey, chain, 0, body, bodyWithoutTools, 0, onResult)
+    }
 
     private fun attempt(
         apiKey: String,
-        model: String,
+        chain: List<String>,
+        idx: Int,
         body: JSONObject,
         bodyWithoutTools: JSONObject?,
         tries: Int,
-        usedFallbackModel: Boolean,
         onResult: (Result) -> Unit,
         thinking: Boolean = true
     ) {
+        val model = chain[idx]
         val startedAt = System.currentTimeMillis()
         val think = if (thinking) thinkingConfigFor(model) else null
-        val payload = if (think == null) body else JSONObject(body.toString()).apply {
-            optJSONObject("generationConfig")?.put("thinkingConfig", think)
+        val payload = if (think == null) body else JSONObject().apply {
+            // Mababaw na kopya lang (hindi na ini-serialize muli ang malaking contents/larawan),
+            // para mabilis pa rin kahit may vision image at may sasalo pang model.
+            val gc = JSONObject(body.optJSONObject("generationConfig")?.toString() ?: "{}")
+            gc.put("thinkingConfig", think)
+            for (key in body.keys()) put(key, body.get(key))
+            put("generationConfig", gc)
         }
         val request = Request.Builder()
             .url("https://generativelanguage.googleapis.com/v1beta/models/$model:generateContent")
@@ -437,7 +465,7 @@ class GeminiBrain(baseClient: OkHttpClient) {
                 // Timeout = huwag nang ulitin (maghihintay lang ulit ang robot). Ibang network blip = 1 retry.
                 if (tries < 1 && e !is InterruptedIOException) {
                     sleepQuietly(500)
-                    attempt(apiKey, model, body, bodyWithoutTools, tries + 1, usedFallbackModel, onResult, thinking)
+                    attempt(apiKey, chain, idx, body, bodyWithoutTools, tries + 1, onResult, thinking)
                 } else {
                     val secs = String.format(Locale.US, "%.1f", (System.currentTimeMillis() - startedAt) / 1000.0)
                     val why = when {
@@ -465,28 +493,45 @@ class GeminiBrain(baseClient: OkHttpClient) {
                 when {
                     // Hindi tinanggap ng model ang thinkingConfig - ulitin nang wala nito (hindi binibilang na retry).
                     result is Result.Fail && code == 400 && think != null && errText.contains("thinking", ignoreCase = true) ->
-                        attempt(apiKey, model, body, bodyWithoutTools, tries, usedFallbackModel, onResult, thinking = false)
+                        attempt(apiKey, chain, idx, body, bodyWithoutTools, tries, onResult, thinking = false)
 
                     // Tinanggihan ng API ang tools/search (hal. lumang model) - ulitin nang wala nito.
                     result is Result.Fail && code == 400 && result.kind == FailKind.OTHER && bodyWithoutTools != null ->
-                        attempt(apiKey, model, bodyWithoutTools, null, tries, usedFallbackModel, onResult, thinking)
+                        attempt(apiKey, chain, idx, bodyWithoutTools, null, tries, onResult, thinking)
 
                     // Naubos ang quota (429) habang may Google Search - mas maliit ang quota ng search kaysa sa karaniwang sagot,
                     // kaya subukan ulit nang walang search para masagot pa rin mula sa sariling kaalaman ni Rustech.
                     result is Result.Fail && code == 429 && bodyWithoutTools != null ->
-                        attempt(apiKey, model, bodyWithoutTools, null, tries, usedFallbackModel, onResult, thinking)
+                        attempt(apiKey, chain, idx, bodyWithoutTools, null, tries, onResult, thinking)
 
-                    // Pansamantalang sira ang server - isang retry lang.
-                    result is Result.Fail && (code == 500 || code == 502 || code == 503 || code == 504) && tries < 1 -> {
-                        sleepQuietly(600)
-                        attempt(apiKey, model, body, bodyWithoutTools, tries + 1, usedFallbackModel, onResult, thinking)
+                    // 429 (hiwalay ang quota kada model), 404 (wala na ang model), o 5xx (puno/sira ang
+                    // server): agad na lumipat sa susunod na model sa chain. Mabilis bumalik ang mga error
+                    // na ito (wala pang 1s ang 503), kaya hindi naaantala ang bilis ng sagot - at baka
+                    // ang ibang model ay hindi busy.
+                    result is Result.Fail && idx + 1 < chain.size &&
+                        (code == 404 || code == 429 || code == 500 || code == 502 || code == 503 || code == 504) -> {
+                        sleepQuietly(if (code == 503 || code == 500) 300L else 120L)
+                        // Kung may Google Search ang dating tawag, wala nang search ang sasalo para mabilis
+                        // at para hindi na maulit ang search quota/grounding problema.
+                        attempt(apiKey, chain, idx + 1, bodyWithoutTools ?: body, null, 0, onResult, thinking)
                     }
 
-                    // Wala na ang model name (nag-shutdown/napalitan) - subukan ang default.
-                    result is Result.Fail && code == 404 && !usedFallbackModel && model != DEFAULT_MODEL ->
-                        attempt(apiKey, DEFAULT_MODEL, body, bodyWithoutTools, tries, true, onResult)
+                    // Walang nang ibang model na sasalo - isang beses pang subok sa parehong model.
+                    result is Result.Fail && (code == 500 || code == 502 || code == 503 || code == 504) && tries < 1 -> {
+                        sleepQuietly(800)
+                        attempt(apiKey, chain, idx, body, bodyWithoutTools, tries + 1, onResult, thinking)
+                    }
 
-                    else -> onResult(result)
+                    else -> {
+                        // Isama sa log kung aling model at gaano katagal bago nabigo - para malinaw
+                        // kung model capacity, quota, o network ang problema.
+                        if (result is Result.Fail) {
+                            val secs = String.format(Locale.US, "%.1f", (System.currentTimeMillis() - startedAt) / 1000.0)
+                            onResult(Result.Fail(result.kind, "${result.detail} • $model, ${secs}s"))
+                        } else {
+                            onResult(result)
+                        }
+                    }
                 }
             }
         })
@@ -558,6 +603,7 @@ class GeminiBrain(baseClient: OkHttpClient) {
             } ?: text.take(150)
             val kind = when {
                 code == 429 -> FailKind.RATE_LIMIT
+                code == 503 -> FailKind.BUSY
                 code == 401 || code == 403 -> FailKind.BAD_KEY
                 code == 400 && msg.contains("API key", ignoreCase = true) -> FailKind.BAD_KEY
                 else -> FailKind.OTHER
