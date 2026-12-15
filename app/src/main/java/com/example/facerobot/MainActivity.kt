@@ -9137,9 +9137,19 @@ class MainActivity : ComponentActivity() {
         val intent = candidates.firstNotNullOfOrNull { AlarmVoiceParser.parse(it) } ?: return null
         return when (intent) {
             is AlarmIntent.Set -> {
+                // Sasabihin AGAD ng robot ang oras na ise-set niya ("Sige, i-set ko ang alarm ng alas 7 ng umaga"),
+                // hindi na hihintayin ang sagot ng ESP32. Kung may napiling track sa Menu > Alarm, ang track pa rin
+                // ang kumpirmasyon (gaya ng dati), at sa English mode ay ang dating sagot.
+                val preConfirmed = !isEnglish && alarmSetTrack <= 0
+                if (preConfirmed) {
+                    val line = alarmPreConfirmLine(intent)
+                    alarmLastPreLine = line
+                    statusText.text = "⏰ $line"
+                    speak(line)
+                }
                 alarmSyncThen {
                     alarmApi.set(intent.hour, intent.minute, intent.days, intent.once, track = intent.track) { st, err ->
-                        runOnUi { onAlarmSetResult(intent, st, err) }
+                        runOnUi { onAlarmSetResult(intent, st, err, preConfirmed) }
                     }
                 }
                 "⏰ mag-set ng alarm sa ${AlarmFormat.time(intent.hour, intent.minute)}"
@@ -9186,16 +9196,70 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private fun alarmSpeakError(err: String?) {
+    private fun alarmSpeakError(err: String?, afterCurrentSpeech: Boolean = false) {
         addVoiceLogEntry("⏰", err ?: "error")
         statusText.text = "⏰ " + (err ?: tr("Hindi maabot ang robot"))
-        speak(tr("Pasensya na, hindi ko maabot ang alarm ng robot."))
+        val line = tr("Pasensya na, hindi ko maabot ang alarm ng robot.")
+        if (afterCurrentSpeech) pitHandler.postDelayed({ speakWhenIdle(line) }, 1200L) else speak(line)
     }
 
-    private fun onAlarmSetResult(intent: AlarmIntent.Set, st: AlarmState?, err: String?) {
-        if (st == null) { alarmSpeakError(err); return }
+    /** Hintayin munang matapos ang kasalukuyang sinasabi ng robot bago magsalita (hindi mapuputol ang naunang linya). */
+    private fun speakWhenIdle(text: String, tries: Int = 30) {
+        if (shuttingDown) return
+        if (!isSpeaking || tries <= 0) { speak(text); return }
+        pitHandler.postDelayed({ speakWhenIdle(text, tries - 1) }, 400L)
+    }
+
+    // ----- Pasalitang kumpirmasyon ng alarm (Tagalog) -----
+    private val alarmPreConfirmTemplates = listOf(
+        "Sige, i-set ko ang alarm {0}.",
+        "Okay, ise-set ko na ang alarm {0}.",
+        "Sige po, alarm {0}. Akong bahala!",
+        "Noted! Ise-set ko ang alarm {0}.",
+        "Copy! Alarm {0}, ise-set ko na.",
+        "Walang problema, i-set ko ang alarm {0}.",
+        "Sige idol, alarm {0}. Ise-set ko na ngayon din.",
+        "Game! I-set natin ang alarm {0}."
+    )
+    private val alarmPreConfirmPicker = ConversationStarters.NoRepeat(4)
+    private var alarmLastPreLine = ""
+
+    /** "ng alas 7 ng umaga" / "bukas ng alas 7 ng umaga" / "araw-araw ng alas 6 ng umaga" / "tuwing Lunes hanggang Biyernes ng alas 6 ng umaga" */
+    private fun alarmSpokenWhen(intent: AlarmIntent.Set): String {
+        val time = AlarmFormat.spokenTagalog(intent.hour, intent.minute)
+        val mask = intent.days and 0x7F
+        val cal = java.util.Calendar.getInstance()
+        if (mask == 0) {
+            if (!intent.once) return "araw-araw ng $time"
+            val nowMin = cal.get(java.util.Calendar.HOUR_OF_DAY) * 60 + cal.get(java.util.Calendar.MINUTE)
+            // Lumipas na ang oras ngayong araw? Bukas na ang susunod na tutunog
+            return if (intent.hour * 60 + intent.minute <= nowMin) "bukas ng $time" else "ng $time"
+        }
+        cal.add(java.util.Calendar.DAY_OF_YEAR, 1)
+        val tomorrowBit = 1 shl (cal.get(java.util.Calendar.DAY_OF_WEEK) - 1)
+        if (intent.once && mask == tomorrowBit) return "bukas ng $time"
+        return "${AlarmFormat.spokenDays(intent.days, intent.once)} ng $time"
+    }
+
+    /** "Sige, i-set ko ang alarm ng alas 7 ng umaga." (o "... gigisingin kita pagkalipas ng 30 minuto, mga alas 7:30 ng gabi.") */
+    private fun alarmPreConfirmLine(intent: AlarmIntent.Set): String {
+        var line = if (intent.relativeMinutes != null) {
+            "Sige, gigisingin kita pagkalipas ng ${intent.relativeMinutes} minuto, mga ${AlarmFormat.spokenTagalog(intent.hour, intent.minute)}."
+        } else {
+            alarmPreConfirmPicker.pick(alarmPreConfirmTemplates).replace("{0}", alarmSpokenWhen(intent))
+        }
+        if (intent.track == 255) line += " " + tr("May music pa at buzzer!")
+        return line
+    }
+
+    private fun onAlarmSetResult(intent: AlarmIntent.Set, st: AlarmState?, err: String?, preConfirmed: Boolean = false) {
+        if (st == null) { alarmSpeakError(err, afterCurrentSpeech = preConfirmed); return }
         val t = AlarmFormat.time(intent.hour, intent.minute)
         var msg = when {
+            !isEnglish && intent.relativeMinutes != null ->
+                tr("Sige, gigisingin kita pagkalipas ng {0} minuto, mga {1}.", intent.relativeMinutes.toString(),
+                    AlarmFormat.spokenTagalog(intent.hour, intent.minute))
+            !isEnglish -> tr("Sige, naka-set na ang alarm {0}.", alarmSpokenWhen(intent))
             intent.relativeMinutes != null ->
                 tr("Sige, gigisingin kita pagkalipas ng {0} minuto, mga {1}.", intent.relativeMinutes.toString(), t)
             intent.days == 0 && intent.once -> tr("Sige, naka-set na ang alarm sa {0}.", t)
@@ -9203,6 +9267,12 @@ class MainActivity : ComponentActivity() {
         }
         if (intent.track == 255) msg += " " + tr("May music pa at buzzer!")
         val warn = if (!st.timeValid) tr("Pero wala pang tamang oras ang robot, kaya hindi pa tutunog.") else ""
+        if (preConfirmed) {
+            // Nasabi na ang kumpirmasyon bago pa ang sagot ng ESP32 - ang babala lang ang idadagdag (pagkatapos ng linya)
+            statusText.text = "⏰ $alarmLastPreLine $warn".trim()
+            if (warn.isNotEmpty()) pitHandler.postDelayed({ speakWhenIdle(warn) }, 1200L)
+            return
+        }
         statusText.text = "⏰ $msg $warn".trim()
         // May napiling track sa menu: ANG TRACK LANG ang kumpirmasyon (walang TTS na sasabay para hindi magkagulo ang boses).
         // Ang babala lang (kapag may problema) ay sasabihin PAGKATAPOS ng clip.
