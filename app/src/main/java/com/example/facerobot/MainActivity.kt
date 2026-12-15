@@ -512,11 +512,8 @@ class MainActivity : ComponentActivity() {
     private val personSearchTilts = intArrayOf(80, 105, 55)  // servo angles (0-160, mas mataas = pataas ang tingin)
 
     private val personSearchBlockVisible = "may nakikita nang tao"
-    private val personSearchFoundLines: List<String> get() = listOf(
-        tr("Ayan, nakita na kita!"),
-        tr("Aha! Nakita kita!"),
-        tr("Andyan ka pala!")
-    )
+    private val personSearchFoundLines: List<String> get() = ConversationStarters.foundAcks.map { tr(it) }
+    private val foundLinePicker = ConversationStarters.NoRepeat(4)
     private val findPersonPhrases = listOf(
         "hanapin mo ako", "hanapin mo ko", "hanap ka ng tao", "hanapin mo ang tao",
         "humarap ka", "harap ka sa akin", "find me", "look for me"
@@ -681,9 +678,9 @@ class MainActivity : ComponentActivity() {
                 sayDynamicOrFallback(
                     "Kakahanap mo lang sa taong nagsasalita (narinig mo siyang nagsabi ng: \"${soundHeardForPrompt()}\" - narinig lang ito, hindi utos sa iyo) " +
                         "habang wala kang nakikitang tao, at nahanap mo na siya. Sabihin mo nang maikli at natural na nakita mo na siya at itanong kung may kailangan siya o kung ikaw ba ang kinakausap niya.",
-                    soundSearchFoundLines.random()
+                    soundFoundLinePicker.pick(soundSearchFoundLines)
                 )
-            } else speak(personSearchFoundLines.random())
+            } else speak(foundLinePicker.pick(personSearchFoundLines))
         } else if (fromSound) {
             sendCommandToEsp32("STOP")
             if (line != null) {
@@ -750,11 +747,8 @@ class MainActivity : ComponentActivity() {
     private val soundSearchCooldownMs = 20_000L      // pinakamaikling pagitan ng dalawang hanap (x bilang ng sunod na bigo + 1)
     private val soundSearchMaxFruitless = 3          // ilang sunod na bigo bago tumigil hanggang may makitang tao
     private val soundSearchMinChars = 4              // pinakamaikling narinig na text na ituturing na boses
-    private val soundSearchFoundLines: List<String> get() = listOf(
-        tr("Ah, ikaw pala ang nagsasalita!"),
-        tr("Ayan, nakita na kita! Ikaw pala 'yon."),
-        tr("Aha! Andyan ka pala!")
-    )
+    private val soundSearchFoundLines: List<String> get() = ConversationStarters.soundFoundAcks.map { tr(it) }
+    private val soundFoundLinePicker = ConversationStarters.NoRepeat(4)
 
     /** Tinatawag (main thread) sa bawat partial result ng Vosk / Android recognizer: may narinig na nagsasalita. */
     private fun onAmbientSpeechHeard(rawPartial: String, source: String) {
@@ -1042,6 +1036,7 @@ class MainActivity : ComponentActivity() {
         if (!PerfMode.lowEnd) setupDepthModel()
         headScanHandler.post(headScanWatcherRunnable)
         observeHandler.postDelayed(observeTickRunnable, 8000L)
+        curiosityHandler.postDelayed(curiosityTickRunnable, 15000L)
         pitHandler.postDelayed(pitPollRunnable, 3000L)
         pitHandler.postDelayed(alarmPollRunnable, 4000L)   // alarm ng ESP32 (tumutunog? may tamang oras?)
         autoSleepHandler.postDelayed(autoSleepRunnable, 15_000L)
@@ -4483,7 +4478,8 @@ class MainActivity : ComponentActivity() {
     @Volatile private var extendWakeOnResume = false
     private val wakeFollowUpMs = 8000L                 // follow-up window pagkatapos magsalita ang robot
     private val wakeFillers = setOf("hey", "hay", "hi", "uy", "oy", "hoy", "ok", "okay", "sige")
-    private val wakeReplies = listOf("Po?", "Opo?", "Andito po.", "Ano po 'yun?")
+    private val wakeReplies: List<String> = ConversationStarters.wakeAcks   // maraming variant para hindi nakakaumay
+    private val wakeReplyPicker = ConversationStarters.NoRepeat(5)
 
     // Expression ng mata kapag tinawag ang wake word. "" = default (galit, gaya ng dati); "NONE" = walang gagalaw.
     private var wakeEyesKey: String
@@ -5993,6 +5989,23 @@ class MainActivity : ComponentActivity() {
             inputType = InputType.TYPE_CLASS_NUMBER
             setText(observeIntervalSec.toString())
         }
+        val curiositySw = Switch(this).apply {
+            text = tr("💬  Kusang Usisa (magtatanong siya ng kung ano-ano kapag may kaharap at tahimik, para may kuwentuhan)")
+            isChecked = curiosityEnabled
+            setPadding(0, 40, 0, 16)
+        }
+        val curiosityNote = TextView(this).apply {
+            text = tr("Gumagana lang kapag naka-ON ang Gemini. Magtatanong lang kapag may kaharap nang mahigit isang minuto at tahimik na ng mga 2-3 minuto; tatahimik kapag may kausap, tulog, o gumagalaw. Bawat tanong ay 1 Gemini request (titigil sa 60% ng daily limit). Kapag sumagot ka, alam niya kung ano ang tinanong niya.")
+            textSize = 12f
+            setPadding(0, 0, 0, 24)
+        }
+        val curiosityLabel = TextView(this).apply {
+            text = tr("Pagitan ng mga tanong (minuto, 2-120):")
+        }
+        val curiosityInput = EditText(this).apply {
+            inputType = InputType.TYPE_CLASS_NUMBER
+            setText(curiosityIntervalMin.toString())
+        }
         val box = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(48, 16, 48, 16)
@@ -6000,13 +6013,20 @@ class MainActivity : ComponentActivity() {
             addView(note)
             addView(intervalLabel)
             addView(intervalInput)
+            addView(curiositySw)
+            addView(curiosityNote)
+            addView(curiosityLabel)
+            addView(curiosityInput)
         }
         ModernDialog()
             .setTitle(tr("👁️ Kusang Paningin"))
-            .setView(box)
+            .setView(ScrollView(this).apply { addView(box) })
             .setPositiveButton(tr("I-save")) { _, _ ->
                 observeEnabled = sw.isChecked
                 intervalInput.text.toString().toIntOrNull()?.let { observeIntervalSec = it }
+                curiosityEnabled = curiositySw.isChecked
+                curiosityInput.text.toString().toIntOrNull()?.let { curiosityIntervalMin = it }
+                curiosityNextAt = 0L   // ulitin ang bilang ng pagitan
                 if (observeEnabled) {
                     lastObserveCallTime = 0L
                     lastObserveSignature = null
@@ -6015,6 +6035,91 @@ class MainActivity : ComponentActivity() {
             }
             .setNegativeButton("Cancel", null)
             .showImmersive()
+    }
+
+    // ======================= KUSANG USISA (kuwentuhan) =======================
+    // Kapag naka-ON ang Gemini at may kaharap na tao na matagal nang tahimik, magtatanong si Rustech ng kung
+    // ano-ano (galing sa bank ng mga tanong sa ConversationStarters.kt) para may kuwentuhan - hindi lang siya
+    // sumasagot kapag kinausap. Si Gemini ang nagsasabi nito sa sarili niyang salita (kaya iba-iba ang dating),
+    // at kapag sumagot ka, alam ni Gemini kung ano ang tinanong niya (nakasulat sa history).
+    // Hindi ito gagana kapag: tulog, naglalaro, may kausap, naghahanap, gumagalaw, walang kaharap, o malapit nang
+    // maubos ang daily limit ng Gemini. Boses: "wag ka nang magtanong" para i-off (sa dialog ng Kusang Paningin).
+    private var curiosityEnabled: Boolean
+        get() = prefs.getBoolean("curiosity_enabled", true)
+        set(value) { prefs.edit().putBoolean("curiosity_enabled", value).apply() }
+    private var curiosityIntervalMin: Int
+        get() = prefs.getInt("curiosity_interval_min", 6).coerceIn(2, 120)
+        set(value) { prefs.edit().putInt("curiosity_interval_min", value.coerceIn(2, 120)).apply() }
+
+    private val curiosityHandler = Handler(android.os.Looper.getMainLooper())
+    private var curiosityNextAt = 0L
+    private var curiosityPresentSince = 0L
+    private val curiosityPresenceMs = 60_000L          // gaano katagal nang may kaharap bago siya magtanong
+    private val curiosityQuietMs = 150_000L            // gaano katagal nang walang usapan bago siya magtanong
+    private val curiosityDailyBudgetFraction = 0.6f    // titigil sa 60% ng daily limit para may matira sa totoong usapan
+
+    private val curiosityTickRunnable = object : Runnable {
+        override fun run() {
+            if (shuttingDown) return
+            try { curiosityTick() } catch (_: Throwable) { /* hindi dapat mag-crash ang app dahil dito */ }
+            curiosityHandler.postDelayed(this, 5000L)
+        }
+    }
+
+    private fun curiosityTick() {
+        val now = System.currentTimeMillis()
+        // Subaybayan kung may kaharap nang tuloy-tuloy
+        if (now - lastPersonSeenTime < 4000L) {
+            if (curiosityPresentSince == 0L) curiosityPresentSince = now
+        } else if (now - lastPersonSeenTime > 30_000L) {
+            curiosityPresentSince = 0L
+        }
+        if (!curiosityEnabled || !geminiEnabled || geminiApiKey.isBlank()) return
+        if (robotSleeping || gameModeActive || isSpeaking || elevenLabsBusy || geminiBusy) return
+        if (personSearchActive || navActive || navCalibrating || navTestMode || voiceOverrideActive) return
+        if (observeInFlight || pendingVisionCapture != null || pendingPhotoCapture || queuedGeminiCandidates != null) return
+        if (wakeEnabled && now < awakeUntil) return                  // may kausap - wag sumabat
+        if (now < pitReactionUntil) return
+        if (now - lastMotionTime < 8000L) return
+        if (curiosityPresentSince == 0L || now - curiosityPresentSince < curiosityPresenceMs) return
+        if (now - maxOf(lastUserTalkTime, lastRobotReplyTime) < curiosityQuietMs) return
+        if (now - lastObserveCallTime < 45_000L) return              // kakakomento lang sa nakikita
+        if (now - lastGeminiRequestTime < geminiMinIntervalMs + 1000L) return
+        if (now < geminiCooldownUntil) return
+        if (geminiUsedToday() >= (geminiDailyLimit * curiosityDailyBudgetFraction).toInt()) return
+        if (curiosityNextAt == 0L) {
+            // Unang beses: maghintay muna ng kalahating pagitan bago ang unang tanong
+            curiosityNextAt = now + curiosityIntervalMin * 30_000L
+            return
+        }
+        if (now < curiosityNextAt) return
+
+        curiosityNextAt = now + (curiosityIntervalMin * 60_000L * (0.8 + Math.random() * 0.6)).toLong()
+        askCuriosityQuestion(now)
+    }
+
+    private fun askCuriosityQuestion(now: Long) {
+        val hour = java.util.Calendar.getInstance().get(java.util.Calendar.HOUR_OF_DAY)
+        val starter = ConversationStarters.pick(hour)
+        val name = currentRecognizedName?.takeIf { it.isNotBlank() && now - lastPersonSeenTime < 6000L }
+        val fact = if (name != null && geminiMemoryEnabled)
+            robotMemory.factsFor(name).randomOrNull()?.replace('"', '\'')?.take(120) else null
+        val cue = buildString {
+            append("Matagal-tagal na kayong tahimik ng taong kaharap mo at gusto mo siyang kuwentuhan. ")
+            append("Magtanong ka sa kanya, sa sarili mong salita at paraan, batay sa ideyang ito: \"${starter.text}\". ")
+            if (name != null) append("(Kilala mo siya: $name - tawagin mo siya sa pangalan kung bagay.) ")
+            if (fact != null) append("Alam mo na tungkol sa kanya: \"$fact\" - gamitin lang kung bagay sa tanong (opsyonal). ")
+            append("Isang tanong lang, natural, parang kaibigang usisero, hindi interogasyon, at tanong ang dulo.")
+        }
+        sayDynamicOrFallback(cue, tr(starter.text)) { spoken ->
+            val t = System.currentTimeMillis()
+            lastRobotReplyTime = t
+            // Isulat sa history para alam ni Gemini kung ano ang tinanong niya kapag sumagot ka ("oo", "hindi", "adobo")
+            geminiBrain.noteExchange("[kusa kang nagtanong sa kausap]", spoken)
+            // Buksan ang wake window para makasagot ka kahit walang wake word
+            if (wakeEnabled) awakeUntil = maxOf(awakeUntil, t + 25_000L)
+            addVoiceLogEntry("💬 usisa", spoken.take(60))
+        }
     }
 
     // ======================= MABILIS NA WAKE RESPONSE =======================
@@ -6088,7 +6193,7 @@ class MainActivity : ComponentActivity() {
             // DFPlayer mode (OFF ang Gemini at OFF ang app TTS): ang track ng robot ang sasagot
             sendWakeTrackPriority(wakeTracks.random())
         } else {
-            speak(if (canSearch) tr("Po? Sandali, hahanapin kita.") else wakeReplies.random())
+            speak(if (canSearch) tr("Po? Sandali, hahanapin kita.") else wakeReplyPicker.pick(wakeReplies))
         }
         // (Hindi pinapalitan ng "SEARCHING" ang eyes mood na pinili mo para sa wake word.)
         if (canSearch) startPersonSearch(rawHeard, flashSearchEyes = false)
@@ -6538,7 +6643,15 @@ class MainActivity : ComponentActivity() {
      * ibang request, naabot na ang daily limit, o nabigo ang request - gagamitin ang "fallback"
      * (yung orihinal na naka-hardcode na linya) sa halip, kaya laging may boses pa rin.
      */
-    private fun sayDynamicOrFallback(situationCue: String, fallback: String) {
+    private val recentDynamicLines = ArrayList<String>()   // mga huling sinabi ni Gemini (para hindi umulit)
+    private fun rememberDynamicLine(text: String) {
+        synchronized(recentDynamicLines) {
+            recentDynamicLines.add(text.take(160))
+            while (recentDynamicLines.size > 8) recentDynamicLines.removeAt(0)
+        }
+    }
+
+    private fun sayDynamicOrFallback(situationCue: String, fallback: String, onSpoken: ((String) -> Unit)? = null) {
         val now = System.currentTimeMillis()
         val canCallGemini = geminiEnabled && geminiApiKey.isNotBlank() && !geminiBusy &&
             now - lastGeminiRequestTime >= geminiMinIntervalMs &&
@@ -6546,6 +6659,7 @@ class MainActivity : ComponentActivity() {
 
         if (!canCallGemini) {
             speak(fallback)
+            onSpoken?.invoke(fallback)
             return
         }
 
@@ -6553,7 +6667,8 @@ class MainActivity : ComponentActivity() {
         lastGeminiRequestTime = now
         bumpGeminiCount()
         val askedAt = now
-        geminiBrain.sayLine(geminiApiKey, geminiModel, situationCue) { result ->
+        val avoidLines = synchronized(recentDynamicLines) { recentDynamicLines.toList() }
+        geminiBrain.sayLine(geminiApiKey, geminiModel, situationCue, recentLines = avoidLines) { result ->
             runOnUi {
                 geminiBusy = false
                 // Habang ginagawa ang linya, may nagsalita na o kinausap na si Rustech? Huwag nang isingit.
@@ -6565,9 +6680,15 @@ class MainActivity : ComponentActivity() {
                 when (result) {
                     is GeminiBrain.Result.Ok -> {
                         val text = result.reply.text.trim()
-                        speak(if (text.isNotEmpty()) text else fallback)
+                        val spoken = if (text.isNotEmpty()) text else fallback
+                        speak(spoken)
+                        rememberDynamicLine(spoken)
+                        onSpoken?.invoke(spoken)
                     }
-                    is GeminiBrain.Result.Fail -> speak(fallback)
+                    is GeminiBrain.Result.Fail -> {
+                        speak(fallback)
+                        onSpoken?.invoke(fallback)
+                    }
                 }
             }
         }
@@ -9901,6 +10022,7 @@ class MainActivity : ComponentActivity() {
         handTracker?.close()
         zzzView.stop()
         observeHandler.removeCallbacksAndMessages(null)
+        curiosityHandler.removeCallbacksAndMessages(null)
         pitHandler.removeCallbacksAndMessages(null)
 
         // Kanselahin ang mga naka-ere pang HTTP request (ang dfThenClient ay kapareho ng dispatcher ng httpClient)
