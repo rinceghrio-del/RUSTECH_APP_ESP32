@@ -64,6 +64,46 @@ object AlarmFormat {
         return "$h12:${m.toString().padStart(2, '0')} $ap"
     }
 
+    /**
+     * Pasalitang oras sa Tagalog para sa boses ng robot: "alas 7 ng umaga", "alas 7:30 ng gabi", "ala 1 ng hapon",
+     * "alas 12 ng tanghali", "alas 12 ng hatinggabi", "alas 4 ng madaling araw".
+     */
+    fun spokenTagalog(h: Int, m: Int): String {
+        val h12 = when {
+            h == 0 -> 12
+            h > 12 -> h - 12
+            else -> h
+        }
+        val period = when (h) {
+            0 -> "hatinggabi"
+            in 1..4 -> "madaling araw"
+            in 5..11 -> "umaga"
+            12 -> "tanghali"
+            in 13..17 -> "hapon"
+            else -> "gabi"
+        }
+        val alas = if (h12 == 1) "ala" else "alas"
+        val minutePart = if (m == 0) "" else ":" + m.toString().padStart(2, '0')
+        return "$alas $h12$minutePart ng $period"
+    }
+
+    private val dayFull = listOf("Linggo", "Lunes", "Martes", "Miyerkules", "Huwebes", "Biyernes", "Sabado")
+
+    /** Pasalitang araw: "araw-araw", "tuwing Lunes hanggang Biyernes", "tuwing Sabado at Linggo", "sa Lunes". "" = isang beses (walang araw). */
+    fun spokenDays(mask: Int, once: Boolean): String {
+        val m = mask and 0x7F
+        if (m == 0 || m == 0x7F) return if (once) "" else "araw-araw"
+        val body = when (m) {
+            62 -> "Lunes hanggang Biyernes"
+            65 -> "Sabado at Linggo"
+            else -> {
+                val names = (0..6).filter { m and (1 shl it) != 0 }.map { dayFull[it] }
+                if (names.size == 1) names[0] else names.dropLast(1).joinToString(", ") + " at " + names.last()
+            }
+        }
+        return (if (once) "sa " else "tuwing ") + body
+    }
+
     /** "araw-araw", "Lun-Biy", "isang beses", "tuwing Lun, Miy" ... */
     fun days(mask: Int, once: Boolean): String {
         val m = mask and 0x7F
