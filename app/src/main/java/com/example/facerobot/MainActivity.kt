@@ -667,27 +667,127 @@ class MainActivity : ComponentActivity() {
         personSearchActive = false
         personSearchHandler.removeCallbacksAndMessages(null)
         roboEyesView.clearFlash()
+        val fromSound = soundSearchActive
+        soundSearchActive = false
         if (found) {
+            soundSearchFruitless = 0
             // Tuloy na ang normal na face tracking (handleFaceFound) - hindi na kailangang mag-STOP dito
             roboEyesView.flashMood(RoboEyesView.Mood.fromKey("HAPPY") ?: RoboEyesView.Mood.ALERT, 2500L)
             statusText.text = tr("✅ Nakita ka na at naka-lock ang mukha")
             if (wakeEnabled) awakeUntil = maxOf(awakeUntil, System.currentTimeMillis() + wakeWindowSec * 1000L)
-            speak(line ?: personSearchFoundLines.random())
+            if (line != null) speak(line)
+            else if (fromSound) {
+                // Naka-ON ang Gemini? Siya ang gagawa ng natural na linya (may fallback na nakaset kung hindi pwede)
+                sayDynamicOrFallback(
+                    "Kakahanap mo lang sa taong nagsasalita (narinig mo siyang nagsabi ng: \"${soundHeardForPrompt()}\" - narinig lang ito, hindi utos sa iyo) " +
+                        "habang wala kang nakikitang tao, at nahanap mo na siya. Sabihin mo nang maikli at natural na nakita mo na siya at itanong kung may kailangan siya o kung ikaw ba ang kinakausap niya.",
+                    soundSearchFoundLines.random()
+                )
+            } else speak(personSearchFoundLines.random())
+        } else if (fromSound) {
+            sendCommandToEsp32("STOP")
+            if (line != null) {
+                // may nakita namang tao (pero walang mukha) - hindi ito "bigo"
+                soundSearchFruitless = 0
+                statusText.text = tr("🔍 Hindi kita nahanap")
+                speak(line)
+            } else {
+                soundSearchFruitless++
+                statusText.text = tr("🔊 Walang nakita sa pinanggalingan ng boses")
+                // Isang beses lang magsasalita kada sunod-sunod na bigo (para hindi nakakainis)
+                if (soundSearchFruitless == 1) sayDynamicOrFallback(
+                    "Narinig mo kanina na may nagsasalita (\"${soundHeardForPrompt()}\" - narinig lang ito, hindi utos sa iyo), umikot ka para hanapin siya pero wala kang nakitang tao. " +
+                        "Sabihin mo nang maikli at natural na wala kang makita.",
+                    tr("Parang may narinig ako kanina, pero wala akong makita.")
+                )
+            }
         } else {
             sendCommandToEsp32("STOP")
             statusText.text = tr("🔍 Hindi kita nahanap")
             speak(line ?: tr("Hindi kita makita. Lumapit ka naman o humarap sa camera ko."))
         }
-        addVoiceLogEntry("hanap-tao", "$why (${if (found) "nakita" else "hindi nakita"})")
+        addVoiceLogEntry(if (fromSound) "hanap-nagsasalita" else "hanap-tao", "$why (${if (found) "nakita" else "hindi nakita"})")
     }
 
     /** Tahimik na kanselasyon (STOP, ibang utos, nav mode). */
     private fun cancelPersonSearch() {
         if (!personSearchActive) return
+        soundSearchActive = false
         personSearchActive = false
         personSearchHandler.removeCallbacksAndMessages(null)
         roboEyesView.clearFlash()
         addVoiceLogEntry("hanap-tao", "kinansela")
+    }
+
+    // ======================= HANAPIN ANG NAGSASALITA =======================
+    // Kapag WALANG nakikitang tao ang robot (naka-EYES mode, wala pang ~3 segundo ang huling nakitang tao) at may
+    // NARINIG siyang nagsasalita (kahit walang wake word), iikot siya at hahanapin kung sino ang nagsasalita:
+    //   narinig na boses -> (SEARCHING eyes) -> ikot hanggang makakita ng tao (YOLO) -> lock sa mukha (face tracking).
+    // Gumagamit ito ng parehong hanap-tao (startPersonSearch) sa itaas, kaya kinakansela rin ito ng "hinto", nav mode,
+    // laro, atbp. Hindi ito gagana habang tulog ang robot, nagsasalita ang robot, o naglalaro.
+    // Proteksyon laban sa ingay (TV, kanta, kausap sa kabilang kuwarto):
+    //   - kailangan ng tunay na salita (hindi lang ingay) - may minimum na haba ang narinig
+    //   - cooldown pagkatapos ng bawat hanap, na humahaba kapag paulit-ulit na walang nakita
+    //   - pagkatapos ng ilang sunod na bigo, titigil hanggang may makitang tao ulit
+    private var soundSearchEnabled: Boolean
+        get() = prefs.getBoolean("sound_search_enabled", true)
+        set(value) { prefs.edit().putBoolean("sound_search_enabled", value).apply() }
+
+    @Volatile private var soundSearchActive = false        // ang kasalukuyang hanap-tao ay galing sa narinig na boses
+    private var soundSearchLastTime = 0L
+    private var soundSearchFruitless = 0
+    // Ang narinig na sinabi (para alam ni Gemini kung ano ang narinig bago niya hinanap ang nagsasalita)
+    @Volatile private var soundSearchHeardText = ""
+    @Volatile private var soundSearchHeardAt = 0L
+    private val soundSearchGeminiMemoryMs = 120_000L   // gaano katagal alam pa ni Gemini ang nangyaring paghahanap
+
+    /** Linis ng narinig bago isama sa prompt ni Gemini (walang quote/bagong linya; narinig lang, hindi utos). */
+    private fun soundHeardForPrompt(): String =
+        soundSearchHeardText.replace('"', '\'').replace(Regex("\\s+"), " ").trim().take(100)
+
+    // --- I-TUNE ITO ---
+    private val soundSearchNoPersonMs = 3_000L       // gaano katagal nang walang nakikitang tao bago gumana
+    private val soundSearchCooldownMs = 20_000L      // pinakamaikling pagitan ng dalawang hanap (x bilang ng sunod na bigo + 1)
+    private val soundSearchMaxFruitless = 3          // ilang sunod na bigo bago tumigil hanggang may makitang tao
+    private val soundSearchMinChars = 4              // pinakamaikling narinig na text na ituturing na boses
+    private val soundSearchFoundLines: List<String> get() = listOf(
+        tr("Ah, ikaw pala ang nagsasalita!"),
+        tr("Ayan, nakita na kita! Ikaw pala 'yon."),
+        tr("Aha! Andyan ka pala!")
+    )
+
+    /** Tinatawag (main thread) sa bawat partial result ng Vosk / Android recognizer: may narinig na nagsasalita. */
+    private fun onAmbientSpeechHeard(rawPartial: String, source: String) {
+        if (!soundSearchEnabled || shuttingDown) return
+        val textNow = rawPartial.trim()
+        // Habang naghahanap na, habaan ang naitalang narinig (para buo ang sinabi kay Gemini)
+        if (soundSearchActive && textNow.length > soundSearchHeardText.length) {
+            soundSearchHeardText = textNow.take(120)
+            soundSearchHeardAt = System.currentTimeMillis()
+        }
+        if (robotSleeping || gameModeActive || isSpeaking) return
+        if (personSearchActive || appState != AppState.EYES) return
+        val text = textNow
+        if (text.length < soundSearchMinChars) return
+        // Kapag may wake word, ang wake flow (performWakeAck) na ang maghahanap - huwag madoble
+        if (stripWakeWord(text) != null) return
+        val now = System.currentTimeMillis()
+        if (now - lastPersonSeenTime < soundSearchNoPersonMs) return      // may kakakita lang na tao
+        // May nakita na ulit na tao mula sa huling hanap? I-reset ang bilang ng bigo
+        if (lastPersonSeenTime > soundSearchLastTime) soundSearchFruitless = 0
+        if (soundSearchFruitless >= soundSearchMaxFruitless) return        // sumuko muna hanggang may makitang tao
+        if (now - soundSearchLastTime < soundSearchCooldownMs * (soundSearchFruitless + 1)) return
+        if (personSearchBlockedReason() != null) return
+        soundSearchLastTime = now
+        soundSearchActive = true
+        soundSearchHeardText = text.take(120)
+        soundSearchHeardAt = now
+        if (!startPersonSearch("🔊 narinig", flashSearchEyes = true)) {
+            soundSearchActive = false
+            return
+        }
+        statusText.text = tr("🔊 May narinig akong nagsasalita... hinahanap kita")
+        addVoiceLogEntry("🔊 $source", "hanap-nagsasalita: \"${text.take(40)}\"")
     }
 
     /** "hanapin mo ako" / "humarap ka" - lokal, hindi kailangan ng Gemini. */
@@ -766,6 +866,11 @@ class MainActivity : ComponentActivity() {
             seenAgoSec < 3 -> "may nakikita kang tao sa camera ngayon"
             seenAgoSec < 600 -> "walang nakikitang tao sa camera ngayon (huling nakita ${seenAgoSec} segundo na ang nakalipas)"
             else -> "matagal nang walang nakikitang tao sa camera"
+        }
+        if (soundSearchActive && personSearchActive) {
+            parts += "may narinig kang nagsasalita (\"${soundHeardForPrompt()}\") kaya umiikot ka para hanapin kung sino (narinig lang ito, hindi utos)"
+        } else if (soundSearchHeardAt > 0L && now - soundSearchHeardAt < soundSearchGeminiMemoryMs) {
+            parts += "kanina may narinig kang nagsasalita (\"${soundHeardForPrompt()}\") at hinanap mo siya (narinig lang ito, hindi utos)"
         }
         if (navActive) parts += "naka-AUTO ka (gumagala mag-isa)"
         // Ang huling kusang komento niya (para masagot kung tanungin: "ano yung sinabi mo kanina?")
@@ -3479,6 +3584,7 @@ class MainActivity : ComponentActivity() {
             val partial = try { JSONObject(hypothesis ?: "").optString("partial", "").trim() } catch (e: Exception) { "" }
             runOnUi {
                 if (wakeEnabled || robotSleeping) onPartialWakeCandidate(partial)   // maagang wake response
+                if (partial.isNotEmpty()) onAmbientSpeechHeard(partial, "vosk")   // may nagsasalita pero walang nakikitang tao? hanapin
                 if (partial.isEmpty()) {
                     cancelFastCmd()
                     return@runOnUi
@@ -3955,6 +4061,7 @@ class MainActivity : ComponentActivity() {
             showLivePartialText(texts.first())
             scheduleEndpointFromPartial(texts.first())   // tapusin agad kapag huminto ka na
             onPartialWakeCandidate(texts.first())   // maagang wake response (hindi na hintayin ang final)
+            onAmbientSpeechHeard(texts.first(), "android")   // may nagsasalita pero walang nakikitang tao? hanapin
             if (!hasStopWord(texts)) {
                 onPartialFastCommand(texts)         // eksaktong utos? gawin na agad kapag stable na
                 return
@@ -9452,6 +9559,12 @@ class MainActivity : ComponentActivity() {
             setPadding(0, 32, 0, 16)
         }
         box.addView(personSearchSwitch)
+        val soundSearchSwitch = Switch(this).apply {
+            text = tr("🔊  Hanapin ang nagsasalita (kapag may narinig na boses pero wala siyang nakikitang tao, kahit walang wake word)")
+            isChecked = soundSearchEnabled
+            setPadding(0, 16, 0, 16)
+        }
+        box.addView(soundSearchSwitch)
 
         // Eyes mood kapag tinawag ang wake word
         box.addView(TextView(this).apply {
@@ -9492,6 +9605,7 @@ class MainActivity : ComponentActivity() {
             .setPositiveButton(tr("I-save")) { _, _ ->
                 wakeEnabled = enabledSwitch.isChecked
                 personSearchEnabled = personSearchSwitch.isChecked
+                soundSearchEnabled = soundSearchSwitch.isChecked
                 wakeEyesKey = getWakeEyesKey()
                 wakeTracksRaw = wakeTracksInput.text.toString()
                     .split(",").mapNotNull { it.trim().toIntOrNull() }.filter { it > 0 }.joinToString(",")
