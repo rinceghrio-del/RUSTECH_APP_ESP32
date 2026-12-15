@@ -421,6 +421,13 @@ object Translations {
         "Isasagot ng robot:" to "Robot reply:",
         "I-edit ang Command" to "Edit Command",
         "Na-update: \"{0}\"" to "Updated: \"{0}\"",
+        "🔊  Hanapin ang nagsasalita (kapag may narinig na boses pero wala siyang nakikitang tao, kahit walang wake word)" to "🔊  Look for whoever is talking (when he hears a voice but sees no one, even without the wake word)",
+        "🔊 May narinig akong nagsasalita... hinahanap kita" to "🔊 I heard someone talking... looking for you",
+        "🔊 Walang nakita sa pinanggalingan ng boses" to "🔊 Found no one where the voice came from",
+        "Parang may narinig ako kanina, pero wala akong makita." to "I think I heard something earlier, but I can't see anyone.",
+        "Ah, ikaw pala ang nagsasalita!" to "Ah, so you're the one talking!",
+        "Ayan, nakita na kita! Ikaw pala 'yon." to "There you are! So it was you.",
+        "Aha! Andyan ka pala!" to "Aha! There you are!",
         "IP ng Robot" to "Robot IP",
         "🎯 Na-calibrate: danger threshold = %.2f (center avg %.2f)" to "🎯 Calibrated: danger threshold = %.2f (center avg %.2f)"
     )
