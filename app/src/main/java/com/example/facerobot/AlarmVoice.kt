@@ -37,7 +37,8 @@ sealed class AlarmIntent {
         val days: Int,
         val once: Boolean,
         val relativeMinutes: Int? = null,
-        val track: Int = 0            // 255 = musika ("... with music")
+        val track: Int = 0,           // 255 = musika ("... with music")
+        val noBuzzer: Boolean = false // "speaker lang" / "walang buzzer" -> speaker (DFPlayer) lang ang tutunog
     ) : AlarmIntent()
 
     /** Magbura. [hour] null = walang sinabing oras. [hour12Only] = walang AM/PM kaya tugma ang AM at PM. */
@@ -379,13 +380,17 @@ object AlarmVoiceParser {
         findRelativeMinutes(t)?.let { mins ->
             val c = now.clone() as Calendar
             c.add(Calendar.MINUTE, mins)
-            return AlarmIntent.Set(c.get(Calendar.HOUR_OF_DAY), c.get(Calendar.MINUTE), 0, true, mins, musicTrack(t))
+            return AlarmIntent.Set(c.get(Calendar.HOUR_OF_DAY), c.get(Calendar.MINUTE), 0, true, mins, musicTrack(t), noBuzzer(t))
         }
         val raw = findAbsoluteTime(t) ?: return AlarmIntent.NeedTime
         val (days, once, tomorrow) = parseDays(t, now)
         val (hour, _) = resolveHour(raw, tomorrow, now) ?: return AlarmIntent.NeedTime
-        return AlarmIntent.Set(hour, raw.minute, days, once, null, musicTrack(t))
+        return AlarmIntent.Set(hour, raw.minute, days, once, null, musicTrack(t), noBuzzer(t))
     }
+
+    /** "speaker lang" / "speaker na lang" / "walang buzzer" / "no buzzer" / "huwag buzzer" -> speaker lang, walang buzzer. */
+    private fun noBuzzer(t: String): Boolean =
+        Regex("\\b(speaker (lang|nalang|na lang|only)|walang buzzer|wala ng buzzer|wala nang buzzer|no buzzer|without buzzer|(wag|huwag|ayoko)( ng| na)? (ang )?buzzer)\\b").containsMatchIn(t)
 
     /** "... with music" / "may musika" / "kantahan mo ako" -> 255 (musika bilang alarm, kasabay ng buzzer). */
     private fun musicTrack(t: String): Int =
