@@ -759,7 +759,7 @@ class MainActivity : ComponentActivity() {
             soundSearchHeardText = textNow.take(120)
             soundSearchHeardAt = System.currentTimeMillis()
         }
-        if (robotSleeping || gameModeActive || isSpeaking) return
+        if (robotSleeping || gameModeActive || isSpeaking || alarmRinging) return
         if (personSearchActive || appState != AppState.EYES) return
         val text = textNow
         if (text.length < soundSearchMinChars) return
@@ -6075,7 +6075,7 @@ class MainActivity : ComponentActivity() {
             curiosityPresentSince = 0L
         }
         if (!curiosityEnabled || !geminiEnabled || geminiApiKey.isBlank()) return
-        if (robotSleeping || gameModeActive || isSpeaking || elevenLabsBusy || geminiBusy) return
+        if (robotSleeping || gameModeActive || isSpeaking || alarmRinging || elevenLabsBusy || geminiBusy) return
         if (personSearchActive || navActive || navCalibrating || navTestMode || voiceOverrideActive) return
         if (observeInFlight || pendingVisionCapture != null || pendingPhotoCapture || queuedGeminiCandidates != null) return
         if (wakeEnabled && now < awakeUntil) return                  // may kausap - wag sumabat
@@ -9030,6 +9030,37 @@ class MainActivity : ComponentActivity() {
         get() = prefs.getInt("alarm_set_track", 0)
         set(value) { prefs.edit().putInt("alarm_set_track", value.coerceIn(0, 255)).apply() }
 
+    /** DFPlayer track (speaker ng robot) na tutunog KAPAG TUMUNOG ang alarm. 0 = buzzer lang. 255 = MUSIC. Menu > ⏰ Alarm. */
+    private var alarmRingTrack: Int
+        get() = prefs.getInt("alarm_ring_track", 0)
+        set(value) { prefs.edit().putInt("alarm_ring_track", value.coerceIn(0, 255)).apply() }
+
+    /** true = speaker lang ang tutunog (walang buzzer) - kung walang napiling track, MUSIC (255) ang gagamitin. */
+    private var alarmRingSpeakerOnly: Boolean
+        get() = prefs.getBoolean("alarm_ring_speaker_only", false)
+        set(value) { prefs.edit().putBoolean("alarm_ring_speaker_only", value).apply() }
+
+    /**
+     * Piliin ang tunog ng alarm: (track, buzz). Sinabi mo man sa boses/dialog ang track ay mananaig iyon; kung wala,
+     * ang default sa Menu > Alarm. Ang buzzer ay papatayin lang kung "speaker lang" (at laging may track kung ganoon,
+     * para hindi tahimik ang alarm).
+     */
+    private fun resolveAlarmSound(trackAsked: Int, noBuzzerAsked: Boolean): Pair<Int, Boolean> {
+        val track = if (trackAsked > 0) trackAsked else alarmRingTrack
+        val buzz = !(noBuzzerAsked || alarmRingSpeakerOnly)
+        return track to buzz
+    }
+
+    /** Dagdag sa sinasabi ng robot: ano ang tutunog. */
+    private fun alarmSoundSuffix(track: Int, buzz: Boolean): String = when {
+        // V5.7.0: pinapatay lang ng firmware ang buzzer kung sigurado ang speaker (alarm tone ng ESP32 o MUSIC)
+        !buzz && (track == 255 || (espAlarmToneFw && alarmToneEnabled)) -> " " + tr("Speaker lang ang tutunog, walang buzzer!")
+        !buzz && track > 0 -> " " + tr("Tutunog din ang speaker kasabay ng buzzer!")
+        track == 255 -> " " + tr("May music pa at buzzer!")
+        track > 0 -> " " + tr("Tutunog din ang speaker kasabay ng buzzer!")
+        else -> ""
+    }
+
     /**
      * Patugtugin ang track na napili mo para sa "naka-set na ang alarm". Hindi ito naka-mute ng Gemini/TTS setting
      * (ikaw mismo ang pumili ng track), at minamarkahan ang mic na "nagsasalita ang robot" para hindi marinig ng sarili.
@@ -9058,6 +9089,83 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    // ======================= ALARM TONE SA SPEAKER NG ESP32 =======================
+    // Kapag tumunog ang alarm ng robot, ipapadala ng app ang malakas na alarm tone (PCM) sa SPEAKER ng ESP32 - ang
+    // parehong daan ng boses ng robot (TCP 8765 -> robot_voice.h -> PCM5102A/PAM8403). Mas malakas ito kaysa sa buzzer.
+    // Inuulit ang 3-segundong tono hangga't tumutunog ang alarm; titigil kapag pinatay/na-snooze. Kailangan: firmware na
+    // may voice module ("VOX=1" sa /ping) at naka-bukas ang app sa parehong WiFi. Nananatili ang buzzer bilang backup.
+    private var alarmToneEnabled: Boolean
+        get() = prefs.getBoolean("alarm_tone_enabled", true)
+        set(value) { prefs.edit().putBoolean("alarm_tone_enabled", value).apply() }
+    private var alarmToneStyle: Int
+        get() = prefs.getInt("alarm_tone_style", AlarmTone.STYLE_BEEP).coerceIn(0, 2)
+        set(value) { prefs.edit().putInt("alarm_tone_style", value.coerceIn(0, 2)).apply() }
+    private var alarmToneVolume: Int
+        get() = prefs.getInt("alarm_tone_volume", 90).coerceIn(30, 100)
+        set(value) { prefs.edit().putInt("alarm_tone_volume", value.coerceIn(30, 100)).apply() }
+
+    // V5.7.0: kapag ang firmware ay may "AT=1" sa /ping, ang ESP32 mismo ang gumagawa ng alarm tone (tumutunog kahit patay ang app)
+    // at hindi na magpapadala ang app ng sarili nitong tono. Ang config (on/style/vol) ay ipinapadala sa ESP32.
+    @Volatile private var espAlarmToneFw = false
+    private var espAlarmToneSynced = false
+    private fun pushAlarmToneCfg() {
+        if (!espAlarmToneFw) return
+        alarmApi.tone(alarmToneEnabled, alarmToneStyle, alarmToneVolume) { _, _ -> }
+    }
+
+    @Volatile private var alarmToneSentAt = 0L
+    @Volatile private var alarmToneActive = false
+    private var alarmToneFailLogged = false
+
+    /** Tinatawag sa bawat poll (2s) habang tumutunog ang alarm, at kapag nagsimula ito. */
+    private fun alarmToneTick() {
+        if (!alarmToneEnabled || !alarmRinging || shuttingDown) return
+        if (espAlarmToneFw) return      // ang ESP32 na mismo ang gumagawa ng tono
+        if (!espVoiceReady) {
+            if (!alarmToneFailLogged) {
+                alarmToneFailLogged = true
+                addVoiceLogEntry("⏰ speaker", "walang voice module ang firmware (VOX=1) - buzzer lang")
+            }
+            return
+        }
+        if (isSpeaking) return                                   // wag putulin ang sinasabi ng robot
+        val now = System.currentTimeMillis()
+        if (now - alarmToneSentAt < AlarmTone.SEGMENT_MS + 800L) return   // may tumutugtog pa
+        sendAlarmToneSegment()
+    }
+
+    private fun sendAlarmToneSegment() {
+        alarmToneSentAt = System.currentTimeMillis()
+        alarmToneActive = true
+        val pcm = AlarmTone.generate(alarmToneStyle, alarmToneVolume)
+        espVoice.send(espVoiceHost(), pcm, AlarmTone.RATE) { outcome ->
+            runOnUi {
+                when (outcome) {
+                    is EspVoiceClient.Outcome.Done -> {
+                        // Tapos ang segment: ituloy agad (walang puwang) hangga't tumutunog
+                        if (alarmRinging && alarmToneActive) { alarmToneSentAt = 0L; alarmToneTick() }
+                    }
+                    is EspVoiceClient.Outcome.NotStarted, is EspVoiceClient.Outcome.Interrupted -> {
+                        alarmToneSentAt = 0L   // subukan ulit sa susunod na poll
+                        if (!alarmToneFailLogged) {
+                            alarmToneFailLogged = true
+                            addVoiceLogEntry("⏰ speaker", "hindi nakapag-play ang speaker ng ESP32 - uulitin ko")
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private fun stopAlarmTone() {
+        if (alarmToneActive) {
+            alarmToneActive = false
+            alarmToneSentAt = 0L
+            try { espVoice.cancel() } catch (_: Throwable) { }   // titigil agad ang tunog sa ESP32
+        }
+        alarmToneFailLogged = false
+    }
+
     /** Kada 2s: tingnan sa /ping kung tumutunog ang alarm ("|ALARM=1") at kung may tamang oras na ang ESP32 ("|TV=1"). */
     private fun pollAlarm() {
         if (alarmPollInFlight) return
@@ -9080,8 +9188,15 @@ class MainActivity : ComponentActivity() {
         if (parts.firstOrNull() != "PONG") return
         val ringing = parts.contains("ALARM=1")
         espVoiceReady = parts.contains("VOX=1")   // V5.6.0: may voice module ang firmware
+        val fwTone = parts.contains("AT=1")        // V5.7.0: kayang gumawa ng alarm tone ang firmware mismo
+        if (!fwTone) { espAlarmToneFw = false; espAlarmToneSynced = false }
+        else {
+            espAlarmToneFw = true
+            if (!espAlarmToneSynced) { espAlarmToneSynced = true; pushAlarmToneCfg() }   // itugma ang config ng ESP32 sa app
+        }
         if (ringing && !alarmRinging) onAlarmRingStart()
         if (!ringing && alarmRinging) onAlarmRingEnd()
+        if (ringing) alarmToneTick()
         // Walang NTP ang ESP32 (walang internet / bagong boot): ibigay ang oras ng phone para tumunog ang mga alarm.
         if (parts.contains("TV=0")) syncEspTimeIfNeeded()
     }
@@ -9107,6 +9222,7 @@ class MainActivity : ComponentActivity() {
             try { setShowWhenLocked(true); setTurnScreenOn(true) } catch (_: Throwable) { }
         }
         alarmRingDialog?.let { if (it.isShowing) it.dismiss() }
+        alarmToneTick()   // tono sa speaker ng ESP32 (kung naka-ON sa Menu > Alarm)
         alarmRingDialog = ModernDialog()
             .setTitle(tr("⏰ Alarm!"))
             .setMessage(tr("Tumutunog ang alarm ng robot."))
@@ -9126,6 +9242,7 @@ class MainActivity : ComponentActivity() {
 
     private fun onAlarmRingEnd() {
         alarmRinging = false
+        stopAlarmTone()
         alarmRingDialog?.let { if (it.isShowing) it.dismiss() }
         alarmRingDialog = null
     }
@@ -9147,8 +9264,9 @@ class MainActivity : ComponentActivity() {
                     statusText.text = "⏰ $line"
                     speak(line)
                 }
+                val (ringTrack, ringBuzz) = resolveAlarmSound(intent.track, intent.noBuzzer)
                 alarmSyncThen {
-                    alarmApi.set(intent.hour, intent.minute, intent.days, intent.once, track = intent.track) { st, err ->
+                    alarmApi.set(intent.hour, intent.minute, intent.days, intent.once, track = ringTrack, buzz = ringBuzz) { st, err ->
                         runOnUi { onAlarmSetResult(intent, st, err, preConfirmed) }
                     }
                 }
@@ -9248,7 +9366,8 @@ class MainActivity : ComponentActivity() {
         } else {
             alarmPreConfirmPicker.pick(alarmPreConfirmTemplates).replace("{0}", alarmSpokenWhen(intent))
         }
-        if (intent.track == 255) line += " " + tr("May music pa at buzzer!")
+        val (ringTrack, ringBuzz) = resolveAlarmSound(intent.track, intent.noBuzzer)
+        line += alarmSoundSuffix(ringTrack, ringBuzz)
         return line
     }
 
@@ -9265,7 +9384,8 @@ class MainActivity : ComponentActivity() {
             intent.days == 0 && intent.once -> tr("Sige, naka-set na ang alarm sa {0}.", t)
             else -> tr("Sige, naka-set na ang alarm sa {0}, {1}.", t, AlarmFormat.days(intent.days, intent.once))
         }
-        if (intent.track == 255) msg += " " + tr("May music pa at buzzer!")
+        val (ringTrack, ringBuzz) = resolveAlarmSound(intent.track, intent.noBuzzer)
+        msg += alarmSoundSuffix(ringTrack, ringBuzz)
         val warn = if (!st.timeValid) tr("Pero wala pang tamang oras ang robot, kaya hindi pa tutunog.") else ""
         if (preConfirmed) {
             // Nasabi na ang kumpirmasyon bago pa ang sagot ng ESP32 - ang babala lang ang idadagdag (pagkatapos ng linya)
@@ -9388,6 +9508,121 @@ class MainActivity : ComponentActivity() {
             addView(confirmSave)
             addView(confirmTest)
         }
+        // Default na tunog KAPAG TUMUNOG ang alarm (voice o screen): speaker ng robot kasabay ng buzzer, o speaker lang
+        val ringLabel = TextView(this).apply {
+            text = tr("🔔 Tunog kapag tumunog ang alarm - DFPlayer track sa speaker ng robot (0 = buzzer lang, 255 = MUSIC):")
+            textSize = 12f
+            setPadding(0, 32, 0, 4)
+        }
+        val ringInput = EditText(this).apply {
+            hint = tr("Numero ng track (0 = buzzer lang)")
+            inputType = InputType.TYPE_CLASS_NUMBER
+            if (alarmRingTrack > 0) setText(alarmRingTrack.toString())
+        }
+        val ringSpeakerOnlySw = Switch(this).apply {
+            text = tr("🔕 Speaker lang (walang buzzer) - mas malakas at mas malinis ang tunog")
+            isChecked = alarmRingSpeakerOnly
+            setPadding(0, 12, 0, 8)
+        }
+        val ringNote = TextView(this).apply {
+            text = tr("Kapag OFF, tutunog ang speaker KASABAY ng buzzer. Kapag ON, papatayin ang buzzer kung may alarm tone ng ESP32 (o MUSIC) na tutunog - kung wala, tutunog pa rin ang buzzer para hindi mananahimik ang alarm. Sa bagong alarm lang ito mag-aapply - i-set ulit ang mga luma. Masasabi rin sa boses: \"speaker lang\" o \"walang buzzer\".")
+            textSize = 11f
+            setPadding(0, 0, 0, 8)
+        }
+        val ringSave = android.widget.Button(this).apply {
+            text = tr("💾 I-save")
+            setAllCaps(false)
+            setOnClickListener {
+                val n = ringInput.text.toString().trim().toIntOrNull()?.coerceIn(0, 255) ?: 0
+                alarmRingTrack = n
+                alarmRingSpeakerOnly = ringSpeakerOnlySw.isChecked
+                val (t, b) = resolveAlarmSound(0, false)
+                statusLine.text = tr("Na-save: tutunog ang {0}", when {
+                    !b -> tr("speaker lang (track {0})", t.toString())
+                    t > 0 -> tr("speaker (track {0}) kasabay ng buzzer", t.toString())
+                    else -> tr("buzzer lang")
+                })
+            }
+        }
+        val ringTest = android.widget.Button(this).apply {
+            text = tr("▶ Test speaker")
+            setAllCaps(false)
+            setOnClickListener {
+                val n = ringInput.text.toString().trim().toIntOrNull()?.coerceIn(0, 255) ?: 0
+                if (n > 0) playAlarmSetTrack(n) else statusLine.text = tr("Maglagay muna ng track number (o gamitin ang ▶ Test alarm tone sa ibaba)")
+            }
+        }
+        val ringRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            addView(ringSave)
+            addView(ringTest)
+        }
+        // Alarm tone sa SPEAKER ng ESP32 (galing sa app) - mas malakas kaysa buzzer
+        val toneTitle = TextView(this).apply {
+            text = tr("📢 Alarm tone sa speaker ng ESP32 (mas malakas kaysa buzzer)")
+            textSize = 14f
+            setPadding(0, 40, 0, 4)
+        }
+        val toneSwitch = Switch(this).apply {
+            text = tr("Patunugin ang alarm tone sa speaker ng robot")
+            isChecked = alarmToneEnabled
+            setOnCheckedChangeListener { _, on -> alarmToneEnabled = on; pushAlarmToneCfg() }
+        }
+        val toneStyles = listOf(
+            tr("🔔 Beep-beep (alarm clock)"), tr("🚨 Sirena"), tr("🎵 Melody (pa-taas)")
+        )
+        val toneGroup = android.widget.RadioGroup(this).apply { orientation = android.widget.RadioGroup.VERTICAL }
+        val toneButtons = toneStyles.mapIndexed { i, label ->
+            android.widget.RadioButton(this).apply {
+                id = View.generateViewId()
+                text = label
+                isChecked = (alarmToneStyle == i)
+                setOnClickListener { alarmToneStyle = i; pushAlarmToneCfg() }
+            }
+        }
+        toneButtons.forEach { toneGroup.addView(it) }
+        val toneVolLabel = TextView(this).apply {
+            text = tr("Lakas ng tono: {0}%", alarmToneVolume.toString())
+            textSize = 12f
+            setPadding(0, 12, 0, 0)
+        }
+        val toneVolBar = android.widget.SeekBar(this).apply {
+            max = 70                          // 30..100%
+            progress = alarmToneVolume - 30
+            setOnSeekBarChangeListener(object : android.widget.SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(sb: android.widget.SeekBar?, p: Int, fromUser: Boolean) {
+                    toneVolLabel.text = tr("Lakas ng tono: {0}%", (p + 30).toString())
+                    if (fromUser) alarmToneVolume = p + 30
+                }
+                override fun onStartTrackingTouch(sb: android.widget.SeekBar?) {}
+                override fun onStopTrackingTouch(sb: android.widget.SeekBar?) { pushAlarmToneCfg() }
+            })
+        }
+        val toneTest = android.widget.Button(this).apply {
+            text = tr("▶ Test alarm tone")
+            setAllCaps(false)
+            setOnClickListener {
+                if (espAlarmToneFw) {
+                    // V5.7.0: ang ESP32 mismo ang gagawa ng tono (parehong tunog ng tutunog sa alarm)
+                    alarmApi.toneTest(alarmToneStyle, alarmToneVolume) { st, err ->
+                        runOnUi {
+                            statusLine.text = if (st != null) tr("Tumutunog ang test sa speaker ng robot (4 segundo)")
+                                              else (err ?: tr("Hindi maabot ang robot"))
+                        }
+                    }
+                } else if (!espVoiceReady) {
+                    statusLine.text = tr("Walang voice module ang firmware ng robot (kailangan ang VOX=1) o hindi pa nakakonekta")
+                } else {
+                    espVoice.send(espVoiceHost(), AlarmTone.generate(alarmToneStyle, alarmToneVolume), AlarmTone.RATE) { }
+                    statusLine.text = tr("Tumutunog ang test sa speaker ng robot (3 segundo)")
+                }
+            }
+        }
+        val toneNote = TextView(this).apply {
+            text = tr("Kapag V5.7.0 pataas ang firmware (may \"AT=1\"), ang ESP32 mismo ang gumagawa ng tono at tumutunog ito kahit patay ang app. Sa lumang firmware, ang app ang magpapadala ng tono (kailangang bukas ang app at nasa parehong WiFi). Nananatili ang buzzer bilang backup maliban kung naka-ON ang \"Speaker lang\". Titigil ang tono kapag pinatay o na-snooze ang alarm.")
+            textSize = 11f
+            setPadding(0, 8, 0, 8)
+        }
         val box = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(48, 16, 48, 16)
@@ -9397,6 +9632,18 @@ class MainActivity : ComponentActivity() {
             addView(confirmLabel)
             addView(confirmInput)
             addView(confirmRow)
+            addView(ringLabel)
+            addView(ringInput)
+            addView(ringSpeakerOnlySw)
+            addView(ringNote)
+            addView(ringRow)
+            addView(toneTitle)
+            addView(toneSwitch)
+            addView(toneGroup)
+            addView(toneVolLabel)
+            addView(toneVolBar)
+            addView(toneTest)
+            addView(toneNote)
         }
         val scroll = ScrollView(this).apply { addView(box) }
 
@@ -9497,8 +9744,13 @@ class MainActivity : ComponentActivity() {
             setSingleLine(true)
         }
         val trackInput = EditText(this).apply {
-            hint = tr("DFPlayer track (0 = buzzer lang, 255 = MUSIC). Laging kasabay ng buzzer.")
+            hint = tr("DFPlayer track (0 = gamitin ang default sa Menu > Alarm, 255 = MUSIC)")
             inputType = InputType.TYPE_CLASS_NUMBER
+        }
+        val speakerOnlySwitch = Switch(this).apply {
+            text = tr("🔕 Speaker lang (walang buzzer)")
+            isChecked = alarmRingSpeakerOnly
+            setPadding(0, 12, 0, 8)
         }
 
         val box = LinearLayout(this).apply {
@@ -9512,6 +9764,7 @@ class MainActivity : ComponentActivity() {
             addView(repeatSwitch)
             addView(labelInput)
             addView(trackInput)
+            addView(speakerOnlySwitch)
         }
         ModernDialog()
             .setTitle(tr("⏰ Alarm sa {0}", AlarmFormat.time(hour, minute)))
@@ -9521,10 +9774,11 @@ class MainActivity : ComponentActivity() {
                 checks.forEachIndexed { i, c -> if (c.isChecked) mask = mask or (1 shl i) }
                 if (mask == 0x7F) mask = 0
                 val once = !repeatSwitch.isChecked
-                val track = trackInput.text.toString().trim().toIntOrNull()?.coerceIn(0, 255) ?: 0
+                val askedTrack = trackInput.text.toString().trim().toIntOrNull()?.coerceIn(0, 255) ?: 0
+                val (track, buzz) = resolveAlarmSound(askedTrack, speakerOnlySwitch.isChecked)
                 val label = labelInput.text.toString().trim()
                 alarmSyncThen {
-                    alarmApi.set(hour, minute, mask, once, track, label) { st, err ->
+                    alarmApi.set(hour, minute, mask, once, track, label, buzz = buzz) { st, err ->
                         runOnUi {
                             if (st == null) alarmSpeakError(err)
                             else {
