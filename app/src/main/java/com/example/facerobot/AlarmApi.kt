@@ -77,6 +77,16 @@ class AlarmApi(client: OkHttpClient, private val baseUrl: () -> String) {
     fun enable(id: Int, on: Boolean, cb: (AlarmState?, String?) -> Unit) =
         call(listOf("dir" to "ALARM_ENABLE", "id" to id.toString(), "on" to (if (on) "1" else "0")), cb)
 
+    /** V5.7.0: i-config ang alarm tone sa speaker ng ESP32 (style 0 = beep-beep, 1 = sirena, 2 = melody; vol 30..100). */
+    fun tone(on: Boolean, style: Int, vol: Int, cb: (AlarmState?, String?) -> Unit) = call(
+        listOf("dir" to "ALARM_TONE", "on" to (if (on) "1" else "0"), "style" to style.toString(), "vol" to vol.toString()), cb
+    )
+
+    /** V5.7.0: 4 segundong test ng alarm tone sa speaker ng ESP32 (hindi naka-save ang style/vol dito). */
+    fun toneTest(style: Int, vol: Int, cb: (AlarmState?, String?) -> Unit) = call(
+        listOf("dir" to "ALARM_TONE_TEST", "style" to style.toString(), "vol" to vol.toString()), cb
+    )
+
     fun stop(cb: (AlarmState?, String?) -> Unit) = call(listOf("dir" to "ALARM_STOP"), cb)
     fun snooze(minutes: Int, cb: (AlarmState?, String?) -> Unit) =
         call(listOf("dir" to "ALARM_SNOOZE", "min" to minutes.toString()), cb)
