@@ -2423,6 +2423,7 @@ class MainActivity : ComponentActivity() {
                 makeCard("📏", "Distance", tr("Layo ng tao")) { showDistanceSettingsDialog() },
                 makeCard("🧭", "Camera Nav", "Obstacle avoidance") { showNavSettingsDialog() },
                 makeCard("🕳️", tr("Pit Sensor"), if (pitEnabled) tr("Naka-on") else tr("Naka-off")) { showPitDialog() },
+                makeCard("🖐️", tr("Hand Gesture"), if (gestureEnabled) tr("Naka-on") else tr("Naka-off")) { showGestureDialog() },
                 makeCard("😴", tr("Sleep Mode"), if (sleepIdleMinutes > 0) tr("Auto: {0} min", sleepIdleMinutes.toString()) else tr("Mano-mano")) { showSleepDialog() },
                 makeCard("⏱", tr("DFPlayer Haba"), tr("Hintay ng bati")) { showDfDurationDialog() },
                 makeCard("⏰", tr("Alarm"), tr("Set ng alarm sa robot")) { showAlarmDialog() },
@@ -3051,10 +3052,15 @@ class MainActivity : ComponentActivity() {
         // Low-end: hindi bawat frame ang face detection (sapat pa rin para sa pag-track ng ulo)
         val nowMs = System.currentTimeMillis()
         if (nowMs - lastFaceDetectTime < faceDetectIntervalMs) {
+            feedGestureFrame(imageProxy)   // hindi pang-mukha ang frame na ito - ibigay na lang sa hand gesture
             imageProxy.close()
             return
         }
         lastFaceDetectTime = nowMs
+
+        // Hand gesture ay kasabay ng face tracking: sunud-sunod dito sa analyzer thread, bago ipasa sa ML Kit.
+        // Ligtas ito dahil non-destructive ang conversion (tingnan ang ImageUtils), at async ang MediaPipe.
+        feedGestureFrame(imageProxy)
 
         val rotation = imageProxy.imageInfo.rotationDegrees
         val inputImage = InputImage.fromMediaImage(mediaImage, rotation)
@@ -4500,6 +4506,251 @@ class MainActivity : ComponentActivity() {
         val mood = if (key.isEmpty()) RoboEyesView.Mood.ANGRY
             else RoboEyesView.Mood.fromKey(key) ?: RoboEyesView.Mood.ANGRY
         roboEyesView.flashMood(mood, if (mood == RoboEyesView.Mood.ANGRY) 2000L else 3000L)
+    }
+
+    // ======================= HAND GESTURE REACTIONS (kasabay ng face tracking) =======================
+    // Habang NAKAHARAP sa iyo ang robot (AppState.CAMERA = may mukhang tina-track), ang ilan sa camera frames ay pinapasok
+    // din sa MediaPipe Hand Landmarker (HandGestureEngine + GestureClassifier). Hindi sila nag-aaway dahil:
+    //   - async ang hand detection at may sarili itong frame interval (~10 fps; ~5 fps sa low-end)
+    //   - hindi ginagalaw ng conversion ang buffer ng frame (ImageUtils.yuv420ToNv21 ay gumagamit na ng duplicate())
+    //   - tuloy-tuloy pa rin ang face detection; ang MOTOR lang ang pansamantalang hindi pinapadalhan ng face tracker
+    //     habang nagre-react ang robot sa gesture (gestureReactionUntil, tingnan ang sendCommandThrottled)
+    // Mga reaksyon (i-edit ang handleHandGesture para magdagdag/magpalit):
+    //   👈 / 👉  -> manginginig (vibrate) papunta sa direksyon ng turo mo (kaliwa mo = LEFT, gaya ng face tracking)
+    //   🖕       -> magsasalita (biro lang) + galit na mata
+    //   👍       -> in-love na mata + pasasalamat
+    //   🖐       -> masayang mata + bati
+    private var gestureEnabled: Boolean
+        get() = prefs.getBoolean("gesture_enabled", true)
+        set(value) { prefs.edit().putBoolean("gesture_enabled", value).apply() }
+    private var gestureJokeEnabled: Boolean   // ang 🖕 na reaksyon (pang-asar lang)
+        get() = prefs.getBoolean("gesture_joke_enabled", true)
+        set(value) { prefs.edit().putBoolean("gesture_joke_enabled", value).apply() }
+    private var gestureInvertPoint: Boolean   // kung baliktad ang vibrate sa robot mo
+        get() = prefs.getBoolean("gesture_invert_point", false)
+        set(value) { prefs.edit().putBoolean("gesture_invert_point", value).apply() }
+    private var gestureMiddleLine: String
+        get() = prefs.getString("gesture_middle_line", null)?.takeIf { it.isNotBlank() } ?: "Fuck you ka din!"
+        set(value) { prefs.edit().putString("gesture_middle_line", value.trim()).apply() }
+    private var gestureVibrateMs: Int         // tagal ng bawat "dutdot" ng motor
+        get() = prefs.getInt("gesture_vibrate_ms", 110).coerceIn(40, 300)
+        set(value) { prefs.edit().putInt("gesture_vibrate_ms", value.coerceIn(40, 300)).apply() }
+    private var gestureVibrateCount: Int      // ilang beses
+        get() = prefs.getInt("gesture_vibrate_count", 6).coerceIn(2, 12)
+        set(value) { prefs.edit().putInt("gesture_vibrate_count", value.coerceIn(2, 12)).apply() }
+
+    @Volatile private var gestureEngine: HandGestureEngine? = null
+    @Volatile private var gestureStarting = false
+    @Volatile private var gestureReactionUntil = 0L
+    private var lastGestureFrameTime = 0L
+    private val lastGestureAt = HashMap<HandGesture, Long>()
+    private val gestureFrameIntervalMs: Long get() = if (PerfMode.lowEnd) 180L else 100L
+    // Isang thread lang para sunud-sunod ang mga vibrate command (hindi nagkakapalit ang dating ng LEFT at STOP)
+    private val gestureExecutor: java.util.concurrent.ExecutorService by lazy {
+        java.util.concurrent.Executors.newSingleThreadExecutor()
+    }
+
+    private fun startGestureEngine() {
+        if (gestureEngine != null || gestureStarting || shuttingDown) return
+        gestureStarting = true
+        val engine = HandGestureEngine(
+            context = this,
+            mirrorX = true,   // front camera: ang 👈 ay ang sariling kaliwa ni user (selfie view), gaya ng Game Mode
+            onGesture = { g -> runOnUi { handleHandGesture(g) } },
+            onError = { msg -> runOnUi { addVoiceLogEntry("hand gesture", msg) } }
+        )
+        try {
+            gestureExecutor.execute {
+                engine.start()   // naglo-load ng model - nasa background
+                if (shuttingDown) engine.close() else gestureEngine = engine
+                gestureStarting = false
+            }
+        } catch (_: Exception) {
+            gestureStarting = false
+        }
+    }
+
+    private fun stopGestureEngine() {
+        val engine = gestureEngine ?: return
+        gestureEngine = null
+        try { gestureExecutor.execute { engine.close() } } catch (_: Exception) { engine.close() }
+    }
+
+    /** Tinatawag ng processCameraFrame sa analyzer thread. HINDI nito ina-close ang imageProxy. */
+    private fun feedGestureFrame(imageProxy: ImageProxy) {
+        if (!gestureEnabled || gameModeActive || shuttingDown) return
+        val engine = gestureEngine
+        if (engine == null) { startGestureEngine(); return }
+        if (!engine.ready) return
+        val now = System.currentTimeMillis()
+        if (now - lastGestureFrameTime < gestureFrameIntervalMs) return
+        lastGestureFrameTime = now
+        try {
+            // Nai-rotate NA ng imageProxyToBitmap ang bitmap ayon sa rotationDegrees (HUWAG nang i-rotate ulit)
+            var bmp = ImageUtils.imageProxyToBitmap(imageProxy)
+            if (bmp.config != Bitmap.Config.ARGB_8888) bmp = bmp.copy(Bitmap.Config.ARGB_8888, false)
+            engine.detect(bmp, android.os.SystemClock.uptimeMillis())
+        } catch (e: Throwable) {
+            // hindi dapat maapektuhan ang face tracking
+        }
+    }
+
+    /** UI thread. May cooldown bawat gesture para hindi paulit-ulit habang hawak mo ang kamay. */
+    private fun handleHandGesture(g: HandGesture) {
+        if (g == HandGesture.NONE || !gestureEnabled || shuttingDown) return
+        // Sa harap lang ng tao: hindi sa laro/tulog/nav/alarm/hanap-tao/habang may voice command na gumagalaw
+        if (appState != AppState.CAMERA || gameModeActive || robotSleeping || alarmRinging) return
+        if (navActive || navCalibrating || navTestMode || personSearchActive || voiceOverrideActive) return
+        val now = System.currentTimeMillis()
+        if (now < gestureReactionUntil) return
+        val cooldown = when (g) {
+            HandGesture.POINT_LEFT, HandGesture.POINT_RIGHT -> 1200L
+            HandGesture.MIDDLE_FINGER -> 6000L
+            else -> 8000L
+        }
+        if (now - (lastGestureAt[g] ?: 0L) < cooldown) return
+
+        when (g) {
+            HandGesture.POINT_LEFT, HandGesture.POINT_RIGHT -> {
+                // Kaliwa mo = "LEFT" ng face tracker (pareho ang batayan), kaya pareho ang direksyon: papunta sa tinuturo mo
+                var dir = if (g == HandGesture.POINT_LEFT) "LEFT" else "RIGHT"
+                if (gestureInvertPoint) dir = if (dir == "LEFT") "RIGHT" else "LEFT"
+                lastGestureAt[g] = now
+                roboEyesView.flashMood(RoboEyesView.Mood.SURPRISED, 900L)
+                gestureVibrate(dir)
+                addVoiceLogEntry(if (g == HandGesture.POINT_LEFT) "👈" else "👉", "vibrate $dir")
+            }
+            HandGesture.MIDDLE_FINGER -> {
+                if (!gestureJokeEnabled) return
+                lastGestureAt[g] = now
+                roboEyesView.flashMood(RoboEyesView.Mood.ANGRY, 2500L)
+                if (!isSpeaking) speak(gestureMiddleLine, force = true)
+                addVoiceLogEntry("🖕", "biro: ${gestureMiddleLine}")
+            }
+            HandGesture.THUMBS_UP -> {
+                lastGestureAt[g] = now
+                roboEyesView.flashMood(RoboEyesView.Mood.LOVE, 2500L)
+                if (!isSpeaking) speak(tr("Salamat! Ang galing mo!"), force = true)
+                addVoiceLogEntry("👍", "salamat")
+            }
+            HandGesture.OPEN_PALM -> {
+                lastGestureAt[g] = now
+                roboEyesView.flashMood(RoboEyesView.Mood.ALERT, 2500L)
+                if (!isSpeaking) speak(tr("Hi! Kumusta?"), force = true)
+                addVoiceLogEntry("🖐", "bati")
+            }
+            HandGesture.NONE -> {}
+        }
+    }
+
+    /**
+     * "Vibrate" papunta sa dir ("LEFT"/"RIGHT"): maiikling dutdot ng motor (dir -> STOP -> dir -> STOP ...).
+     * Sunud-sunod sa iisang thread (synchronous HTTP) para tama ang pagkakasunod at tiyempo.
+     * Habang tumatakbo ito, hindi nagpapadala ng motor command ang face tracker (gestureReactionUntil).
+     */
+    private fun gestureVibrate(dir: String, pulseMs: Long = gestureVibrateMs.toLong(), pulses: Int = gestureVibrateCount) {
+        val gapMs = 70L
+        val now = System.currentTimeMillis()
+        gestureReactionUntil = now + pulses * (pulseMs + gapMs) + 900L   // bantay lang; itinatama sa dulo
+        lastMotionTime = now
+        try {
+            gestureExecutor.execute {
+                try {
+                    for (i in 0 until pulses) {
+                        if (shuttingDown) break
+                        gestureSendDir(dir)
+                        Thread.sleep(pulseMs)
+                        gestureSendDir("STOP")
+                        Thread.sleep(gapMs)
+                    }
+                } catch (_: InterruptedException) {
+                } finally {
+                    gestureSendDir("STOP")
+                    gestureReactionUntil = System.currentTimeMillis() + 350L   // maikling pahinga bago bumalik ang tracking
+                }
+            }
+        } catch (_: Exception) {
+            gestureReactionUntil = 0L
+        }
+    }
+
+    private fun gestureSendDir(dir: String) {
+        try {
+            val request = Request.Builder().url("$esp32BaseUrl/command?dir=$dir").build()
+            wakeTrackClient.newCall(request).execute().close()
+        } catch (_: Exception) { }
+    }
+
+    private fun showGestureDialog() {
+        val kit = settingsKit
+        val page = kit.page()
+        val hasModel = try {
+            assets.list("")?.contains(HandGestureEngine.MODEL_ASSET) == true
+        } catch (_: Exception) { false }
+
+        val sec = kit.section("🖐️", tr("Hand Gesture"), tr("Nagre-react ang robot sa kamay mo habang tina-track ang mukha mo"), 0x33FF7BAC)
+        kit.add(
+            sec.body,
+            kit.note(
+                if (hasModel)
+                    tr("✅ Handa ang hand model. Gumagana lang ito kapag nakaharap sa iyo ang robot (may mukhang tina-track). 👈 / 👉 = manginginig papunta sa tinuturo mo. 🖕 = magsasalita (biro lang). 👍 = pasasalamat. 🖐 (lahat ng daliri) = bati. Hawakan ang gesture nang halos 0.4 segundo.")
+                else
+                    tr("⚠️ Kulang ang assets/hand_landmarker.task - hindi gagana ang gesture hangga't wala ito."),
+                if (hasModel) SettingsKit.INFO else SettingsKit.WARN
+            ),
+            4
+        )
+        val enableRow = kit.switchRow(tr("🖐️ Gumamit ng hand gesture"), tr("Kung OFF, hindi na ilo-load ang hand model (tipid CPU/RAM)."), gestureEnabled)
+        val jokeRow = kit.switchRow(tr("🖕 Reaksyon sa dirty finger"), tr("Magsasalita ang robot (pang-asar lang). I-OFF kapag may bata o bisita."), gestureJokeEnabled)
+        val invertRow = kit.switchRow(tr("↔️ Baligtarin ang vibrate (👈/👉)"), tr("I-ON kung baliktad ang direksyon ng vibrate ng robot mo."), gestureInvertPoint)
+        val lineField = kit.field(tr("Sasabihin ng robot kapag 🖕"), "Fuck you ka din!", gestureMiddleLine)
+        val msSlider = kit.slider(tr("Tagal ng bawat vibrate"), tr("Mas mahaba = mas malakas ang galaw. Default 110."), 40, 300, gestureVibrateMs, " ms")
+        val countSlider = kit.slider(tr("Dami ng vibrate"), tr("Ilang beses mangingig. Default 6."), 2, 12, gestureVibrateCount, "×")
+        kit.add(sec.body, enableRow.view, 6)
+        kit.add(sec.body, jokeRow.view, 2)
+        kit.add(sec.body, lineField.view, 8)
+        kit.add(sec.body, invertRow.view, 6)
+        kit.add(sec.body, msSlider.view, 6)
+        kit.add(sec.body, countSlider.view, 4)
+        kit.add(
+            sec.body,
+            kit.actionButton(tr("🧪 Test vibrate pakaliwa (👈)")) {
+                gestureVibrate(if (invertRow.isChecked) "RIGHT" else "LEFT", msSlider.value.toLong(), countSlider.value)
+            },
+            8
+        )
+        kit.add(
+            sec.body,
+            kit.actionButton(tr("🧪 Test vibrate pakanan (👉)")) {
+                gestureVibrate(if (invertRow.isChecked) "LEFT" else "RIGHT", msSlider.value.toLong(), countSlider.value)
+            },
+            6
+        )
+        kit.add(
+            sec.body,
+            kit.actionButton(tr("🧪 Test boses ng 🖕")) {
+                if (!isSpeaking) speak(lineField.text.ifBlank { "Fuck you ka din!" }, force = true)
+            },
+            6
+        )
+        kit.add(page, sec.card, 12)
+
+        ModernDialog()
+            .setView(kit.scroll(page))
+            .setPositiveButton(tr("I-save")) { _, _ ->
+                val wasEnabled = gestureEnabled
+                gestureEnabled = enableRow.isChecked
+                gestureJokeEnabled = jokeRow.isChecked
+                gestureInvertPoint = invertRow.isChecked
+                gestureMiddleLine = lineField.text
+                gestureVibrateMs = msSlider.value
+                gestureVibrateCount = countSlider.value
+                if (wasEnabled && !gestureEnabled) stopGestureEngine()
+                statusText.text = if (gestureEnabled) tr("🖐️ Hand gesture: naka-on") else tr("🖐️ Hand gesture: naka-off")
+            }
+            .setNegativeButton("Cancel", null)
+            .showImmersive()
+        kit.staggerIn(page)
     }
 
     // ======================= GAME MODE: Candy-Crush gamit ang kamay =======================
@@ -7970,6 +8221,7 @@ class MainActivity : ComponentActivity() {
         val now = System.currentTimeMillis()
         if (robotSleeping || gameModeActive) return   // tulog o naglalaro: walang tracking motor/servo command
         if (now < pitReactionUntil) return   // nagre-react sa pit: huwag gumalaw/ibalik ang servo hanggang matapos
+        if (now < gestureReactionUntil) return   // nagre-react sa hand gesture (vibrate): huwag munang agawin ng face tracking ang motor
         if (now - lastSendTime < sendIntervalMs) return
         lastSendTime = now
         sendCommandToEsp32(command, servoAngle)
@@ -10344,6 +10596,9 @@ class MainActivity : ComponentActivity() {
         autoSleepHandler.removeCallbacksAndMessages(null)
         gameHandler.removeCallbacksAndMessages(null)
         handTracker?.close()
+        gestureEngine?.close()
+        gestureEngine = null
+        gestureExecutor.shutdownNow()
         zzzView.stop()
         observeHandler.removeCallbacksAndMessages(null)
         curiosityHandler.removeCallbacksAndMessages(null)
