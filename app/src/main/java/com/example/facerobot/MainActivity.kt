@@ -4520,6 +4520,8 @@ class MainActivity : ComponentActivity() {
     //   🖕       -> magsasalita (biro lang) + galit na mata
     //   👍       -> in-love na mata + pasasalamat
     //   🖐       -> masayang mata + bati
+    //   🫰       -> (finger heart / oppa sign) in-love na mata + "Oppa!"
+    //   🫶       -> (heart gamit ang dalawang kamay) in-love na mata + "Heart heart lang tayo!"
     private var gestureEnabled: Boolean
         get() = prefs.getBoolean("gesture_enabled", true)
         set(value) { prefs.edit().putBoolean("gesture_enabled", value).apply() }
@@ -4532,6 +4534,12 @@ class MainActivity : ComponentActivity() {
     private var gestureMiddleLine: String
         get() = prefs.getString("gesture_middle_line", null)?.takeIf { it.isNotBlank() } ?: "Fuck you ka din!"
         set(value) { prefs.edit().putString("gesture_middle_line", value.trim()).apply() }
+    private var gestureHeartLine: String     // 🫶 dalawang kamay na heart
+        get() = prefs.getString("gesture_heart_line", null)?.takeIf { it.isNotBlank() } ?: "Heart heart lang tayo!"
+        set(value) { prefs.edit().putString("gesture_heart_line", value.trim()).apply() }
+    private var gestureOppaLine: String       // 🫰 finger heart (oppa sign)
+        get() = prefs.getString("gesture_oppa_line", null)?.takeIf { it.isNotBlank() } ?: "Oppa!"
+        set(value) { prefs.edit().putString("gesture_oppa_line", value.trim()).apply() }
     private var gestureVibrateMs: Int         // tagal ng bawat "dutdot" ng motor
         get() = prefs.getInt("gesture_vibrate_ms", 110).coerceIn(40, 300)
         set(value) { prefs.edit().putInt("gesture_vibrate_ms", value.coerceIn(40, 300)).apply() }
@@ -4639,6 +4647,18 @@ class MainActivity : ComponentActivity() {
                 if (!isSpeaking) speak(tr("Hi! Kumusta?"), force = true)
                 addVoiceLogEntry("🖐", "bati")
             }
+            HandGesture.FINGER_HEART -> {
+                lastGestureAt[g] = now
+                roboEyesView.flashMood(RoboEyesView.Mood.LOVE, 3000L)
+                if (!isSpeaking) speak(gestureOppaLine, force = true)
+                addVoiceLogEntry("🫰", "oppa")
+            }
+            HandGesture.TWO_HAND_HEART -> {
+                lastGestureAt[g] = now
+                roboEyesView.flashMood(RoboEyesView.Mood.LOVE, 3500L)
+                if (!isSpeaking) speak(gestureHeartLine, force = true)
+                addVoiceLogEntry("🫶", "heart")
+            }
             HandGesture.NONE -> {}
         }
     }
@@ -4693,7 +4713,7 @@ class MainActivity : ComponentActivity() {
             sec.body,
             kit.note(
                 if (hasModel)
-                    tr("✅ Handa ang hand model. Gumagana lang ito kapag nakaharap sa iyo ang robot (may mukhang tina-track). 👈 / 👉 = manginginig papunta sa tinuturo mo. 🖕 = magsasalita (biro lang). 👍 = pasasalamat. 🖐 (lahat ng daliri) = bati. Hawakan ang gesture nang halos 0.4 segundo.")
+                    tr("✅ Handa ang hand model. Gumagana lang ito kapag nakaharap sa iyo ang robot (may mukhang tina-track). 👈 / 👉 = manginginig papunta sa tinuturo mo. 🖕 = magsasalita (biro lang). 👍 = pasasalamat. 🖐 (lahat ng daliri) = bati. 🫰 (oppa sign) = \"Oppa!\". 🫶 (dalawang kamay na heart) = heart heart. Hawakan ang gesture nang halos 0.4 segundo.")
                 else
                     tr("⚠️ Kulang ang assets/hand_landmarker.task - hindi gagana ang gesture hangga't wala ito."),
                 if (hasModel) SettingsKit.INFO else SettingsKit.WARN
@@ -4704,11 +4724,15 @@ class MainActivity : ComponentActivity() {
         val jokeRow = kit.switchRow(tr("🖕 Reaksyon sa dirty finger"), tr("Magsasalita ang robot (pang-asar lang). I-OFF kapag may bata o bisita."), gestureJokeEnabled)
         val invertRow = kit.switchRow(tr("↔️ Baligtarin ang vibrate (👈/👉)"), tr("I-ON kung baliktad ang direksyon ng vibrate ng robot mo."), gestureInvertPoint)
         val lineField = kit.field(tr("Sasabihin ng robot kapag 🖕"), "Fuck you ka din!", gestureMiddleLine)
+        val heartField = kit.field(tr("Sasabihin ng robot kapag 🫶 (dalawang kamay na heart)"), "Heart heart lang tayo!", gestureHeartLine)
+        val oppaField = kit.field(tr("Sasabihin ng robot kapag 🫰 (oppa sign / finger heart)"), "Oppa!", gestureOppaLine)
         val msSlider = kit.slider(tr("Tagal ng bawat vibrate"), tr("Mas mahaba = mas malakas ang galaw. Default 110."), 40, 300, gestureVibrateMs, " ms")
         val countSlider = kit.slider(tr("Dami ng vibrate"), tr("Ilang beses mangingig. Default 6."), 2, 12, gestureVibrateCount, "×")
         kit.add(sec.body, enableRow.view, 6)
         kit.add(sec.body, jokeRow.view, 2)
         kit.add(sec.body, lineField.view, 8)
+        kit.add(sec.body, heartField.view, 8)
+        kit.add(sec.body, oppaField.view, 8)
         kit.add(sec.body, invertRow.view, 6)
         kit.add(sec.body, msSlider.view, 6)
         kit.add(sec.body, countSlider.view, 4)
@@ -4743,6 +4767,8 @@ class MainActivity : ComponentActivity() {
                 gestureJokeEnabled = jokeRow.isChecked
                 gestureInvertPoint = invertRow.isChecked
                 gestureMiddleLine = lineField.text
+                gestureHeartLine = heartField.text
+                gestureOppaLine = oppaField.text
                 gestureVibrateMs = msSlider.value
                 gestureVibrateCount = countSlider.value
                 if (wasEnabled && !gestureEnabled) stopGestureEngine()
