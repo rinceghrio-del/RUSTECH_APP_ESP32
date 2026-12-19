@@ -11,7 +11,7 @@ import com.google.mediapipe.tasks.vision.handlandmarker.HandLandmarker
 import com.google.mediapipe.tasks.vision.handlandmarker.HandLandmarkerResult
 
 /**
- * Hand gestures (👈 👉 🖕 👍 🖐) habang NAGTA-TRACK ang robot ng mukha.
+ * Hand gestures (👈 👉 🖕 👍 🖐 🫰 🫶) habang NAGTA-TRACK ang robot ng mukha.
  *
  * Hiwalay ito sa HandGestureTracker (iyon ay para sa Game Mode / pinch). Sariling MediaPipe HandLandmarker
  * ang gamit nito (LIVE_STREAM = async, hindi hinaharangan ang face detection), at ang MainActivity lang ang
@@ -111,12 +111,21 @@ class HandGestureEngine(
 
         // Ang landmarks ay normalized (0..1) - gawing PIXEL para tama ang sukat ng distansya (hindi square ang frame).
         var g = HandGesture.NONE
+        val handsXs = ArrayList<FloatArray>()
+        val handsYs = ArrayList<FloatArray>()
         for (hand in result.landmarks()) {
             if (hand.size < 21) continue
-            val xs = FloatArray(21) { hand[it].x() * w }
-            val ys = FloatArray(21) { hand[it].y() * h }
-            val found = GestureClassifier.classify(xs, ys, mirrorX)
-            if (found != HandGesture.NONE) { g = found; break }
+            handsXs.add(FloatArray(21) { hand[it].x() * w })
+            handsYs.add(FloatArray(21) { hand[it].y() * h })
+        }
+        // 🫶 Dalawang kamay na heart ang unang sinusuri
+        if (handsXs.size >= 2 && GestureClassifier.isTwoHandHeart(handsXs[0], handsYs[0], handsXs[1], handsYs[1])) {
+            g = HandGesture.TWO_HAND_HEART
+        } else {
+            for (i in handsXs.indices) {
+                val found = GestureClassifier.classify(handsXs[i], handsYs[i], mirrorX)
+                if (found != HandGesture.NONE) { g = found; break }
+            }
         }
 
         // Hawak pa ba ang gesture na kaka-trigger lang? Kapag nawala/nag-iba nang RELEASE_MS, pwede na ulit.
