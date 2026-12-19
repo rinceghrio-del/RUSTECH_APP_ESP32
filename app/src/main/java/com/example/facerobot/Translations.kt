@@ -474,7 +474,7 @@ object Translations {
         "Naka-on" to "On",
         "Naka-off" to "Off",
         "Nagre-react ang robot sa kamay mo habang tina-track ang mukha mo" to "The robot reacts to your hand while tracking your face",
-        "✅ Handa ang hand model. Gumagana lang ito kapag nakaharap sa iyo ang robot (may mukhang tina-track). 👈 / 👉 = manginginig papunta sa tinuturo mo. 🖕 = magsasalita (biro lang). 👍 = pasasalamat. 🖐 (lahat ng daliri) = bati. Hawakan ang gesture nang halos 0.4 segundo." to "✅ Hand model ready. This only works while the robot is facing you (a face is being tracked). 👈 / 👉 = it vibrates toward where you point. 🖕 = it talks back (just a joke). 👍 = thanks. 🖐 (all fingers) = greeting. Hold the gesture for about 0.4 seconds.",
+        "✅ Handa ang hand model. Gumagana lang ito kapag nakaharap sa iyo ang robot (may mukhang tina-track). 👈 / 👉 = manginginig papunta sa tinuturo mo. 🖕 = magsasalita (biro lang). 👍 = pasasalamat. 🖐 (lahat ng daliri) = bati. 🫰 (oppa sign) = \"Oppa!\". 🫶 (dalawang kamay na heart) = heart heart. Hawakan ang gesture nang halos 0.4 segundo." to "✅ Hand model ready. This only works while the robot is facing you (a face is being tracked). 👈 / 👉 = it vibrates toward where you point. 🖕 = it talks back (just a joke). 👍 = thanks. 🖐 (all fingers) = greeting. 🫰 (finger heart) = \"Oppa!\". 🫶 (two-hand heart) = heart heart. Hold the gesture for about 0.4 seconds.",
         "⚠️ Kulang ang assets/hand_landmarker.task - hindi gagana ang gesture hangga't wala ito." to "⚠️ assets/hand_landmarker.task is missing - gestures won't work without it.",
         "🖐️ Gumamit ng hand gesture" to "🖐️ Use hand gestures",
         "Kung OFF, hindi na ilo-load ang hand model (tipid CPU/RAM)." to "When OFF, the hand model is not loaded (saves CPU/RAM).",
@@ -493,6 +493,8 @@ object Translations {
         "🖐️ Hand gesture: naka-on" to "🖐️ Hand gestures: on",
         "🖐️ Hand gesture: naka-off" to "🖐️ Hand gestures: off",
         "Salamat! Ang galing mo!" to "Thanks! You're awesome!",
-        "Hi! Kumusta?" to "Hi! How are you?"
+        "Hi! Kumusta?" to "Hi! How are you?",
+        "Sasabihin ng robot kapag 🫶 (dalawang kamay na heart)" to "What the robot says for 🫶 (two-hand heart)",
+        "Sasabihin ng robot kapag 🫰 (oppa sign / finger heart)" to "What the robot says for 🫰 (oppa sign / finger heart)"
     )
 }
