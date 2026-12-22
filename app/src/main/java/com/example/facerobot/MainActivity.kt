@@ -7094,6 +7094,13 @@ class MainActivity : ComponentActivity() {
         if (hasStopWord(candidates)) return doVoiceStop(candidates)
         tryHandleDisplayCommand(candidates)?.let { return it }
         tryHandlePhotoCommand(candidates)?.let { return it }
+        // "power meter" / "opm mode" -> simulan ang OPM sa robot (hindi "opm" lang, baka OPM na kanta)
+        if (candidates.any { val t = it.lowercase(); t.contains("power meter") || t.contains("opm mode") }) {
+            opmSpokenRaw = null
+            speak("Sige idol, sinusukat ko na.")
+            sendCommandToEsp32("OPM")
+            return "opm mode"
+        }
         for (text in candidates) {
             val custom = commandStore.findMatch(text)
             if (custom != null) {
@@ -8345,10 +8352,69 @@ class MainActivity : ComponentActivity() {
      * kung kailan papasok/lalabas sa Camera Nav mode, kahit galing sa voice module / Bluetooth ang AUTO.
      * (Ang lumang firmware na "PONG" lang ang sagot ay hindi papasok sa nav mode.)
      */
+    // ---------- OPM: basahin nang malakas ang value galing sa /ping ----------
+    private var opmPrevRaw: String? = null
+    private var opmSpokenRaw: String? = null
+    private var opmSpokenMs = 0L
+
+    private fun opmLevel(raw: String): String {
+        val v = raw.toFloatOrNull() ?: return raw          // "LOS" o "SAT"
+        return when {
+            v > -10f -> "HIGH"
+            v >= -24f -> "GOOD"
+            v >= -30f -> "WARN"
+            else -> "WEAK"
+        }
+    }
+
+    private fun handleOpmReading(body: String) {
+        val raw = body.split("|").firstOrNull { it.startsWith("OPM=") }?.substringAfter("=")?.trim()
+        if (raw == null) {                                   // tapos na ang OPM mode
+            opmPrevRaw = null
+            opmSpokenRaw = null
+            return
+        }
+        val prev = opmPrevRaw
+        opmPrevRaw = raw
+        statusText.text = if (raw.toFloatOrNull() != null) "📶 OPM: $raw dBm" else "📶 OPM: $raw"
+
+        // Hintayin munang steady (2 magkasunod na basa) para hindi mali ang masabi
+        val v = raw.toFloatOrNull()
+        val p = prev?.toFloatOrNull()
+        val steady = if (v != null && p != null) kotlin.math.abs(v - p) <= 0.5f else raw == prev
+        if (!steady || isSpeaking) return
+
+        val last = opmSpokenRaw
+        val now = System.currentTimeMillis()
+        val lastV = last?.toFloatOrNull()
+        val changed = last == null || opmLevel(last) != opmLevel(raw) ||
+            (v != null && lastV != null && kotlin.math.abs(v - lastV) >= 1f && now - opmSpokenMs >= 6000L)
+        if (!changed) return
+
+        opmSpokenRaw = raw
+        opmSpokenMs = now
+        speak(opmPhrase(raw))
+    }
+
+    private fun opmPhrase(raw: String): String {
+        if (raw == "LOS") return "Walang signal idol. L O S."
+        if (raw == "SAT") return "Saturated idol. Sobrang lakas ng signal."
+        val number = (if (raw.startsWith("-")) "negative " else "") + raw.removePrefix("-").replace(".", " point ")
+        val remark = when (opmLevel(raw)) {
+            "GOOD" -> "Maganda ang signal."
+            "WARN" -> "Medyo mahina na, i-check mo."
+            "WEAK" -> "Mahina ang signal."
+            else -> "Masyadong malakas ang signal."
+        }
+        return "O P M reading, $number d B m. $remark"
+    }
+
     private fun pingEsp32() {
         if (pingInFlight) return
         pingInFlight = true
-        val request = Request.Builder().url("$esp32BaseUrl/ping").build()
+        // "tts=1" = ang app ang magbabasa ng OPM, kaya huwag nang tumunog ang DFPlayer ng robot
+        val q = if (appTtsEnabled) "?tts=1" else ""
+        val request = Request.Builder().url("$esp32BaseUrl/ping$q").build()
         navClient.newCall(request).enqueue(object : okhttp3.Callback {
             override fun onFailure(call: okhttp3.Call, e: java.io.IOException) {
                 pingInFlight = false
@@ -8408,6 +8474,7 @@ class MainActivity : ComponentActivity() {
         }
         pingFailCount = 0
         autoFindBackoffMs = 60_000L // nakakonekta - i-reset ang paghihintay
+        handleOpmReading(body)
 
         // "PONG|MOVING" o "PONG|MOVING|PIT=L" - ang STATE lang ang kukunin
         val state = if (body.startsWith("PONG|")) body.substringAfter("|").substringBefore("|").trim() else ""
