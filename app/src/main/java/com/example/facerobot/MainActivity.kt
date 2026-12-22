@@ -7582,7 +7582,7 @@ class MainActivity : ComponentActivity() {
      */
     private fun speak(phrase: String, force: Boolean = false) {
         if (!force && !appTtsEnabled) return
-        val clean = applyPronunciations(cleanForSpeech(phrase))
+        val clean = SpeechNumbers.toEnglish(applyPronunciations(cleanForSpeech(phrase)))   // lahat ng numero = English
         if (clean.isEmpty()) return
 
         // Nagsasalita habang gising? Ibalik ang follow-up window pagkatapos (tingnan ang resumeMicRunnable)
