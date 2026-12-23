@@ -8436,7 +8436,7 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun opmPhrase(raw: String): String {
-        if (raw == "LOS") return "Walang signal idol. L O S."
+        if (raw == "LOS") return "Walang readings idol. L O S."
         if (raw == "SAT") return "Saturated idol. Sobrang lakas ng signal."
         val number = (if (raw.startsWith("-")) "negative " else "") + raw.removePrefix("-").replace(".", " point ")
         val remark = when (opmLevel(raw)) {
