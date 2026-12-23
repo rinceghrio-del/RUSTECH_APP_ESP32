@@ -6436,6 +6436,7 @@ class MainActivity : ComponentActivity() {
             earlyAckPending = true
             earlyAckTime = now
             awakeUntil = now + wakeWindowSec * 1000L
+            unlockWheelsOnWake(listOf(text))
             if (robotSleeping) wakeUpFromSleep(text, early = true) else performWakeAck(text, early = true)
         }, partialWakeStableMs)
     }
@@ -6624,8 +6625,19 @@ class MainActivity : ComponentActivity() {
         return null
     }
 
+    /** Tinawag ang wake word = tapos na ang "huwag kang malikot" mode. */
+    private fun unlockWheelsOnWake(heard: List<String>) {
+        // "Rustech, huwag kang malikot" sa iisang pangungusap: huwag mag-unlock (ila-lock din lang)
+        val isLockCommand = heard.any {
+            val t = it.lowercase()
+            t.contains("likot") && Regex("\\b(huwag|wag)\\b").containsMatchIn(t)
+        }
+        if (!isLockCommand && heard.any { stripWakeWord(it) != null }) sendCommandToEsp32("STAY_OFF")
+    }
+
     private fun handleVoiceCommand(rawCandidates: List<String>) {
         val rawHeard = rawCandidates.firstOrNull() ?: return
+        unlockWheelsOnWake(rawCandidates)
 
         // SLEEP MODE: tulog ang robot - ang wake word LANG ang papansinin, KAHIT naka-OFF ang wake word sa settings.
         var wokeWithCommand: List<String>? = null
@@ -7100,6 +7112,20 @@ class MainActivity : ComponentActivity() {
             speak("Sige idol, sinusukat ko na.")
             sendCommandToEsp32("OPM")
             return "opm mode"
+        }
+        // "huwag kang malikot" = lock ang gulong; "pwede ka nang maglikot" = balik sa dati
+        val heard = candidates.map { it.lowercase() }
+        val bawal = Regex("\\b(huwag|wag)\\b")
+        if (heard.any { bawal.containsMatchIn(it) && it.contains("likot") }) {
+            sendCommandToEsp32("STAY_ON")
+            speak("Hindi ako maglilikot. Dito lang ako, maghihintay ng mga iuutos mo.")
+            return "huwag malikot"
+        }
+        if (heard.any { !bawal.containsMatchIn(it) && (it.contains("maglikot") || it.contains("gumalaw ka na") ||
+                    (it.contains("pwede") && it.contains("gumalaw"))) }) {
+            sendCommandToEsp32("STAY_OFF")
+            speak("Yehey! Pwede na ulit akong gumalaw.")
+            return "pwede nang maglikot"
         }
         for (text in candidates) {
             val custom = commandStore.findMatch(text)
