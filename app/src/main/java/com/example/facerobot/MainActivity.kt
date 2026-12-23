@@ -6630,7 +6630,7 @@ class MainActivity : ComponentActivity() {
         // "Rustech, huwag kang malikot" sa iisang pangungusap: huwag mag-unlock (ila-lock din lang)
         val isLockCommand = heard.any {
             val t = it.lowercase()
-            t.contains("likot") && Regex("\\b(huwag|wag)\\b").containsMatchIn(t)
+            (t.contains("likot") || t.contains("magalaw")) && Regex("\\b(huwag|wag)\\b").containsMatchIn(t)
         }
         if (!isLockCommand && heard.any { stripWakeWord(it) != null }) sendCommandToEsp32("STAY_OFF")
     }
@@ -6687,6 +6687,13 @@ class MainActivity : ComponentActivity() {
         // narinig ay lumalampas - kaya HINDI ito binibilang (baka ingay/usapan lang sa paligid) maliban kung may
         // wake word o tumugma sa lokal na utos (tingnan sa ibaba).
         if (wakeEnabled || candidates.any { stripWakeWord(it) != null }) noteInteraction("utos (wake gate)")
+
+        // "huwag kang malikot" / "power meter" - mauuna sa Gemini at sa ibang utos
+        tryHandleRobotModeCommand(candidates)?.let { result ->
+            noteInteraction("lokal na utos")
+            addVoiceLogEntry(heardText, result)
+            return
+        }
 
         // "hanapin mo ako" / "humarap ka" - lokal (gumagana kahit naka-off ang Gemini)
         tryHandleFindPersonCommand(candidates)?.let { result ->
@@ -7100,12 +7107,8 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private fun processVoiceCommand(candidates: List<String>): String {
-        // STOP muna sa lahat ng alternatives - bago ang custom match o kaliwa/kanan (dati per-candidate
-        // ang pagkakasunod, kaya "kaliwa" sa #1 ay nauuna sa "hinto" sa #2)
-        if (hasStopWord(candidates)) return doVoiceStop(candidates)
-        tryHandleDisplayCommand(candidates)?.let { return it }
-        tryHandlePhotoCommand(candidates)?.let { return it }
+    /** OPM at "huwag kang malikot" - lokal palagi, kaya HINDI dapat umabot kay Gemini. */
+    private fun tryHandleRobotModeCommand(candidates: List<String>): String? {
         // "power meter" / "opm mode" -> simulan ang OPM sa robot (hindi "opm" lang, baka OPM na kanta)
         if (candidates.any { val t = it.lowercase(); t.contains("power meter") || t.contains("opm mode") }) {
             opmSpokenRaw = null
@@ -7116,7 +7119,7 @@ class MainActivity : ComponentActivity() {
         // "huwag kang malikot" = lock ang gulong; "pwede ka nang maglikot" = balik sa dati
         val heard = candidates.map { it.lowercase() }
         val bawal = Regex("\\b(huwag|wag)\\b")
-        if (heard.any { bawal.containsMatchIn(it) && it.contains("likot") }) {
+        if (heard.any { bawal.containsMatchIn(it) && (it.contains("likot") || it.contains("magalaw")) }) {
             sendCommandToEsp32("STAY_ON")
             speak("Hindi ako maglilikot. Dito lang ako, maghihintay ng mga iuutos mo.")
             return "huwag malikot"
@@ -7127,6 +7130,16 @@ class MainActivity : ComponentActivity() {
             speak("Yehey! Pwede na ulit akong gumalaw.")
             return "pwede nang maglikot"
         }
+        return null
+    }
+
+    private fun processVoiceCommand(candidates: List<String>): String {
+        // STOP muna sa lahat ng alternatives - bago ang custom match o kaliwa/kanan (dati per-candidate
+        // ang pagkakasunod, kaya "kaliwa" sa #1 ay nauuna sa "hinto" sa #2)
+        if (hasStopWord(candidates)) return doVoiceStop(candidates)
+        tryHandleDisplayCommand(candidates)?.let { return it }
+        tryHandlePhotoCommand(candidates)?.let { return it }
+        tryHandleRobotModeCommand(candidates)?.let { return it }
         for (text in candidates) {
             val custom = commandStore.findMatch(text)
             if (custom != null) {
