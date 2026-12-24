@@ -5,6 +5,9 @@ on:
     branches: [ main ]
   workflow_dispatch:
 
+permissions:
+  contents: write   # para makapaglagay ng APK sa Release na "latest" (OTA update)
+
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -31,7 +34,7 @@ jobs:
         run: echo "${{ secrets.KEYSTORE_BASE64 }}" | base64 -d > $GITHUB_WORKSPACE/rustech-debug.keystore
 
       - name: Build debug APK
-        run: gradle assembleDebug
+        run: gradle assembleDebug -PbuildNumber=${{ github.run_number }}
         env:
           KEYSTORE_PATH: ${{ github.workspace }}/rustech-debug.keystore
           KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
@@ -41,3 +44,14 @@ jobs:
         with:
           name: FaceRobot-debug-apk
           path: app/build/outputs/apk/debug/app-debug.apk
+
+      - name: Publish OTA release (latest)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cp app/build/outputs/apk/debug/app-debug.apk RUSTECH.apk
+          echo -n "${{ github.run_number }}" > version.txt
+          gh release view latest --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1 || \
+            gh release create latest --repo "$GITHUB_REPOSITORY" --title "Latest build (OTA)" --notes "Awtomatikong inilalabas ng CI para sa in-app update."
+          gh release upload latest RUSTECH.apk --clobber --repo "$GITHUB_REPOSITORY"
+          gh release upload latest version.txt --clobber --repo "$GITHUB_REPOSITORY"

@@ -258,10 +258,10 @@ class MainActivity : ComponentActivity() {
 
     private var lastYoloCheckTime = 0L
     // Low-end mode: mas madalang (tingnan ang PerfMode.kt)
-    private val yoloIntervalMs: Long get() = if (PerfMode.lowEnd) 700L else 400L
-    private val yoloSearchIntervalMs: Long get() = if (PerfMode.lowEnd) 400L else 250L
+    private val yoloIntervalMs: Long get() = (if (PerfMode.lowEnd) 700L else 400L) * PerfMode.thermalFactor
+    private val yoloSearchIntervalMs: Long get() = (if (PerfMode.lowEnd) 400L else 250L) * PerfMode.thermalFactor
     private var lastFaceDetectTime = 0L
-    private val faceDetectIntervalMs: Long get() = if (PerfMode.lowEnd) 120L else 0L   // ~8 fps sa low-end
+    private val faceDetectIntervalMs: Long get() = (if (PerfMode.lowEnd) 120L else 0L) * PerfMode.thermalFactor   // ~8 fps sa low-end
 
     private var consecutivePersonDetections = 0
     private val requiredConsecutiveDetections = 3
@@ -274,7 +274,7 @@ class MainActivity : ComponentActivity() {
     private val requiredConsecutivePetDetections = 3
 
     private var lastRecognitionTime = 0L
-    private val recognitionIntervalMs: Long get() = if (PerfMode.lowEnd) 1200L else 600L
+    private val recognitionIntervalMs: Long get() = (if (PerfMode.lowEnd) 1200L else 600L) * PerfMode.thermalFactor
 
     private var closeFaceWidthRatio: Float
         get() = prefs.getFloat("close_face_ratio", 0.40f)
@@ -1029,6 +1029,11 @@ class MainActivity : ComponentActivity() {
 
         buildUi()
         applyImmersive(window)
+        // Kiosk mode + OTA update + init ng thermal guard (tingnan ang KioskManager.kt, SelfUpdater.kt, PerfMode.kt)
+        KioskManager.attachBackGuard(this)
+        PerfMode.startThermalGuard(this)
+        SelfUpdater.canInstallNow = { !isSpeaking }
+        SelfUpdater.startAuto(this)
         showEyesUi()
         startEspHeartbeat()
         roboEyesView.maxFps = if (PerfMode.lowEnd) 30 else 60
@@ -2445,7 +2450,8 @@ class MainActivity : ComponentActivity() {
             listOf(
                 makeCard("📦", "Export / Import", tr("Settings backup")) { settingsBackupUi.show() },
                 makeCard("🗒️", "Voice Log", tr("Kasaysayan")) { showVoiceLogDialog() },
-                makeCard("⚡", tr("Low-end Mode"), if (PerfMode.lowEnd) tr("Naka-on") else tr("Naka-off")) { showLowEndDialog() }
+                makeCard("⚡", tr("Low-end Mode"), if (PerfMode.lowEnd) tr("Naka-on") else tr("Naka-off")) { showLowEndDialog() },
+                makeCard("🔒", tr("Kiosk Mode"), if (KioskManager.isEnabled(this)) tr("Naka-lock") else tr("Naka-off")) { openKioskMenu() }
             )
         }
 
@@ -4552,7 +4558,7 @@ class MainActivity : ComponentActivity() {
     @Volatile private var gestureReactionUntil = 0L
     private var lastGestureFrameTime = 0L
     private val lastGestureAt = HashMap<HandGesture, Long>()
-    private val gestureFrameIntervalMs: Long get() = if (PerfMode.lowEnd) 180L else 100L
+    private val gestureFrameIntervalMs: Long get() = (if (PerfMode.lowEnd) 180L else 100L) * PerfMode.thermalFactor
     // Isang thread lang para sunud-sunod ang mga vibrate command (hindi nagkakapalit ang dating ng LEFT at STOP)
     private val gestureExecutor: java.util.concurrent.ExecutorService by lazy {
         java.util.concurrent.Executors.newSingleThreadExecutor()
@@ -6031,6 +6037,125 @@ class MainActivity : ComponentActivity() {
                     !changed -> if (PerfMode.lowEnd) tr("⚡ Low-end mode: naka-on") else tr("⚡ Low-end mode: naka-off")
                     PerfMode.lowEnd -> tr("⚡ Low-end mode: naka-on (i-restart ang app para sa buong epekto)")
                     else -> tr("⚡ Low-end mode: naka-off (i-restart ang app para sa buong epekto)")
+                }
+            }
+            .setNegativeButton("Cancel", null)
+            .showImmersive()
+        kit.staggerIn(page)
+    }
+
+    // ======================= KIOSK MODE + OTA UPDATE (tingnan ang KioskManager.kt at SelfUpdater.kt) =======================
+
+    /** Kapag naka-lock na ang kiosk, PIN muna bago mabuksan ang menu na ito. */
+    private fun openKioskMenu() {
+        if (KioskManager.isEnabled(this)) askKioskPin { showKioskDialog() } else showKioskDialog()
+    }
+
+    private fun askKioskPin(onOk: () -> Unit) {
+        val kit = settingsKit
+        val page = kit.page()
+        val f = kit.field(tr("PIN"), "PIN", "", secret = true, numeric = true)
+        kit.add(page, f.view, 6)
+        ModernDialog()
+            .setTitle(tr("🔒 Ilagay ang PIN"))
+            .setView(page)
+            .setPositiveButton("OK") { _, _ ->
+                if (f.text.trim() == KioskManager.pin(this)) onOk() else statusText.text = tr("❌ Maling PIN")
+            }
+            .setNegativeButton("Cancel", null)
+            .showImmersive()
+    }
+
+    private fun showKioskDialog() {
+        val kit = settingsKit
+        val page = kit.page()
+        val owner = KioskManager.isDeviceOwner(this)
+        val on = KioskManager.isEnabled(this)
+
+        val sec = kit.section("🔒", tr("Kiosk Mode"), tr("App lang ito ang tatakbo sa phone"), 0x33FF7BAC)
+        kit.add(
+            sec.body,
+            kit.note(
+                when {
+                    !owner -> tr("⚠️ Hindi pa Device Owner ang app. I-run muna sa PC ang tools\\kiosk-setup.bat (isang beses lang).")
+                    on -> tr("✅ Naka-lock ang phone sa app na ito. Walang Home, Recents o notifications.")
+                    else -> tr("Device Owner na ang app. I-ON ang switch para ma-lock ang phone.")
+                },
+                if (owner) SettingsKit.INFO else SettingsKit.WARN
+            ),
+            10
+        )
+        val kioskRow = kit.switchRow(tr("🔒 Kiosk mode"), tr("Ang app lang ang magagamit. Pati pag-restart ng phone, ito agad ang bubukas."), on)
+        kit.add(sec.body, kioskRow.view, 10)
+        val pinField = kit.field(
+            tr("Bagong PIN (4-8 numero, iwanang blangko kung hindi babaguhin)"), "1234", "",
+            secret = true, numeric = true,
+            helper = tr("Ginagamit pang-labas sa kiosk at para mabuksan ang menu na ito.")
+        )
+        kit.add(sec.body, pinField.view, 10)
+        kit.add(sec.body, kit.actionButton(tr("⚙️ Buksan ang Android Settings (Wi-Fi atbp.)")) { KioskManager.openSettings(this) }, 10)
+        kit.add(page, sec.card, 12)
+
+        val upd = kit.section("⬆️", tr("Auto Update"), tr("Kinukuha ang bagong build sa GitHub, walang PC"), 0x3300B4FF)
+        val autoRow = kit.switchRow(
+            tr("⬆️ Kusang mag-update"),
+            tr("Tinitingnan tuwing 20 min. Ini-install lang kapag hindi nagsasalita ang robot, tapos nagre-restart ang app."),
+            KioskManager.isAutoUpdate(this)
+        )
+        kit.add(upd.body, autoRow.view, 10)
+        val last = SelfUpdater.lastStatus(this)
+        kit.add(
+            upd.body,
+            kit.note(tr("Build ngayon: {0}", SelfUpdater.installedVersion(this).toString()) + if (last.isNotBlank()) "\n$last" else "", SettingsKit.INFO),
+            8
+        )
+        kit.add(upd.body, kit.actionButton(tr("🔄 I-check at i-install ngayon")) {
+            SelfUpdater.checkNow(this, install = true) { msg, _ -> runOnUiThread { statusText.text = msg } }
+            statusText.text = tr("⏳ Chine-check ang GitHub...")
+        }, 10)
+        kit.add(page, upd.card, 12)
+
+        val ram = kit.section("🧹", tr("Pampagaan ng RAM"), tr("Itago ang mga hindi kailangang app"), 0x33FFB84D)
+        kit.add(
+            ram.body,
+            kit.note(
+                tr("Itatago (hindi buburahin) ang YouTube, Facebook, Gmail, Maps, Photos, Netflix at mga pre-installed na hindi kailangan. Mababalik anumang oras. Kailangan ng Device Owner."),
+                SettingsKit.INFO
+            ),
+            8
+        )
+        kit.add(ram.body, kit.actionButton(tr("🧹 Itago ang bloatware")) {
+            statusText.text = tr("🧹 Naitago: {0} app", KioskManager.hideBloat(this).toString())
+        }, 10)
+        kit.add(ram.body, kit.actionButton(tr("↩️ Ibalik lahat")) {
+            statusText.text = tr("↩️ Naibalik: {0} app", KioskManager.showBloat(this).toString())
+        }, 8)
+        kit.add(page, ram.card, 12)
+
+        if (owner) {
+            val danger = kit.section("⚠️", tr("Mapanganib na bahagi"), tr("Balik sa normal na phone"), 0x33FF6B6B)
+            kit.add(danger.body, kit.actionButton(tr("Alisin ang Device Owner"), danger = true) {
+                statusText.text = KioskManager.release(this)
+            }, 10)
+            kit.add(page, danger.card, 12)
+        }
+
+        ModernDialog()
+            .setView(kit.scroll(page))
+            .setPositiveButton(tr("I-save")) { _, _ ->
+                val newPin = pinField.text.trim()
+                if (newPin.isNotEmpty()) {
+                    if (newPin.length in 4..8) KioskManager.setPin(this, newPin)
+                    else Toast.makeText(this, tr("Hindi nabago ang PIN: 4 hanggang 8 numero lang"), Toast.LENGTH_LONG).show()
+                }
+                KioskManager.setAutoUpdate(this, autoRow.isChecked)
+                SelfUpdater.startAuto(this)
+                if (kioskRow.isChecked && !on) {
+                    val err = KioskManager.enable(this)
+                    statusText.text = err ?: tr("🔒 Kiosk mode: naka-on")
+                } else if (!kioskRow.isChecked && on) {
+                    KioskManager.disable(this)
+                    statusText.text = tr("🔓 Kiosk mode: naka-off")
                 }
             }
             .setNegativeButton("Cancel", null)
@@ -10698,6 +10823,11 @@ class MainActivity : ComponentActivity() {
 
     // Sa Android 11+ puwedeng tahimik na tumigil ang mic kapag nasa background ang app. Ipo-pause natin
     // nang malinaw at ibabalik pagbalik, imbes na manatiling "Handa na makinig" na patay na pala.
+    override fun onResume() {
+        super.onResume()
+        KioskManager.onResume(this)   // kung naka-ON ang kiosk: i-lock ulit ang phone sa app na ito
+    }
+
     override fun onStart() {
         super.onStart()
         if (!isSpeaking) setMicPaused(false)
@@ -10710,6 +10840,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onDestroy() {
         shuttingDown = true
+        SelfUpdater.stopAuto()
         stopCloudListening()
         super.onDestroy()
         if (displayListenerRegistered) {

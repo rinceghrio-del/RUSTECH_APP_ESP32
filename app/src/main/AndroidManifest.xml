@@ -5,6 +5,8 @@
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <!-- OTA update (tahimik kapag Device Owner ang app) -->
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
     <uses-feature android:name="android.hardware.camera" android:required="true" />
 
     <!-- Android 11+: kailangan ito para makita ng app ang speech recognition service ng phone
@@ -23,15 +25,55 @@
     android:theme="@style/Theme.FaceRobot"
     android:usesCleartextTraffic="true">
 
+        <!-- singleTask + HOME: ang app ang Home launcher kaya ito agad ang bubukas pag-restart (kiosk mode) -->
         <activity
             android:name=".MainActivity"
             android:exported="true"
+            android:launchMode="singleTask"
+            android:lockTaskMode="if_whitelisted"
+            android:showWhenLocked="true"
+            android:turnScreenOn="true"
             android:screenOrientation="sensorLandscape">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.HOME" />
+                <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
         </activity>
+
+        <!-- Device Owner (kiosk) -->
+        <receiver
+            android:name=".KioskAdminReceiver"
+            android:exported="true"
+            android:permission="android.permission.BIND_DEVICE_ADMIN">
+            <meta-data
+                android:name="android.app.device_admin"
+                android:resource="@xml/device_admin" />
+            <intent-filter>
+                <action android:name="android.app.action.DEVICE_ADMIN_ENABLED" />
+            </intent-filter>
+        </receiver>
+
+        <!-- Utos mula sa PC (adb) na may PIN: tools\kiosk-exit.bat -->
+        <receiver
+            android:name=".KioskCommandReceiver"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="com.example.facerobot.KIOSK" />
+            </intent-filter>
+        </receiver>
+
+        <!-- Resulta ng OTA install at pag-reopen pagkatapos ng update -->
+        <receiver android:name=".UpdateResultReceiver" android:exported="false" />
+        <receiver android:name=".AppReplacedReceiver" android:exported="false">
+            <intent-filter>
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+            </intent-filter>
+        </receiver>
 
     </application>
 

@@ -2,6 +2,8 @@ package com.example.facerobot
 
 import android.app.ActivityManager
 import android.content.Context
+import android.os.Build
+import android.os.PowerManager
 
 /**
  * LOW-END MODE para sa mga phone na 4GB RAM pababa.
@@ -19,6 +21,33 @@ import android.content.Context
  */
 object PerfMode {
     @Volatile var lowEnd: Boolean = false
+
+    /**
+     * THERMAL GUARD (para sa phone na nakasarado sa loob ng robot): kapag uminit ang phone, kusang pinapahaba
+     * ang pagitan ng YOLO / face detection / hand gesture (x2 kapag MODERATE, x3 kapag SEVERE pataas)
+     * para hindi mag-throttle o mag-shutdown. Bumabalik sa normal kapag lumamig.
+     */
+    @Volatile var thermalFactor: Int = 1
+    @Volatile var thermalStatus: Int = 0
+    private var thermalListener: Any? = null
+
+    fun startThermalGuard(ctx: Context) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q || thermalListener != null) return
+        try {
+            val pm = ctx.getSystemService(Context.POWER_SERVICE) as PowerManager
+            val l = PowerManager.OnThermalStatusChangedListener { status ->
+                thermalStatus = status
+                thermalFactor = when {
+                    status >= PowerManager.THERMAL_STATUS_SEVERE -> 3
+                    status >= PowerManager.THERMAL_STATUS_MODERATE -> 2
+                    else -> 1
+                }
+            }
+            thermalListener = l
+            pm.addThermalStatusListener(ctx.mainExecutor, l)
+            thermalStatus = pm.currentThermalStatus
+        } catch (_: Throwable) {}
+    }
 
     /** Ilang CPU thread ang gagamitin ng TFLite (binabasa pag-load ng model - kailangan ng restart para magbago). */
     val tfliteThreads: Int get() = if (lowEnd) 2 else 4

@@ -9,8 +9,9 @@ android {
         applicationId = "com.example.facerobot"
         minSdk = 26
         targetSdk = 34
-        versionCode = 1
-        versionName = "1.0"
+        // Galing sa GitHub Actions run number (-PbuildNumber=...) para laging tumataas at makita ng OTA updater.
+        versionCode = (project.findProperty("buildNumber") as String?)?.toIntOrNull() ?: 1
+        versionName = "1.0.$versionCode"
     }
     buildTypes {
         release {
